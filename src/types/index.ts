@@ -11,6 +11,7 @@ export interface Class {
   createdAt: number;
   updatedAt: number;
   // WriteSpace extensions (additive optional fields)
+  peercheckEnabled?: boolean;
   votesPerStudent?: number;
   timerDurationSeconds?: number;
   timerStartedAt?: number | null;
@@ -54,6 +55,7 @@ export interface Student {
 }
 
 export interface Document {
+  title?: string;
   id: string;
   classId: string;
   groupId: string;

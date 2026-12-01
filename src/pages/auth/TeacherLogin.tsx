@@ -4,6 +4,7 @@ import { Button, Input } from '@/components/common';
 import { AuthShell } from '@/components/ui';
 import { useAuth } from '@/hooks/useAuth';
 import { User, Eye, EyeOff } from 'lucide-react';
+import { normalizeName } from '@/utils';
 
 export function TeacherLogin() {
   const [email, setEmail] = useState('');
@@ -16,7 +17,7 @@ export function TeacherLogin() {
   const [guestLoading, setGuestLoading] = useState(false);
   const [showEmailForm, setShowEmailForm] = useState(false);
 
-  const { loginTeacher, loginTeacherGuest, loginGoogle } = useAuth();
+  const { user, loading: authLoading, loginTeacher, loginTeacherGuest, loginGoogle } = useAuth();
   const navigate = useNavigate();
 
   const handleGoogleLogin = async () => {
@@ -41,7 +42,13 @@ export function TeacherLogin() {
     setError('');
     setGuestLoading(true);
     try {
-      await loginTeacherGuest(guestName.trim());
+      const name = guestName.trim();
+      const currentName = user?.displayName || localStorage.getItem('studentName') || localStorage.getItem('teacherName') || '';
+      if (user?.isAnonymous && normalizeName(currentName) === normalizeName(name)) {
+        localStorage.setItem('teacherName', name);
+      } else {
+        await loginTeacherGuest(name);
+      }
       navigate('/teacher/dashboard');
     } catch (err: any) {
       setError(err.message || 'Guest login failed');
@@ -107,14 +114,14 @@ export function TeacherLogin() {
           <span>{googleLoading ? 'Connecting Google...' : 'Continue with Google'}</span>
         </button>
 
-        {/* 2. Guest Teacher Login — Fast frictionless access */}
+        {/* 2. Guest Teacher Login — Reuses a matching anonymous account on this browser */}
         <div className="rounded-2xl border border-orange-200/80 bg-orange-50/50 p-5 shadow-2xs">
           <div className="flex items-center gap-2 mb-2 text-sm font-bold text-orange-900">
             <User className="h-4 w-4 text-orange-600" />
-            Quick Guest Access
+            Continue with your name
           </div>
           <p className="text-xs text-orange-700/80 mb-3 leading-relaxed">
-            Try the platform immediately without a permanent password.
+            If you already have a guest session on this browser, enter the same name to continue that account.
           </p>
           <form onSubmit={handleGuestLogin} className="space-y-3">
             <Input
@@ -122,17 +129,17 @@ export function TeacherLogin() {
               placeholder="Enter your name (e.g. Teacher Sarah)"
               value={guestName}
               onChange={(e) => setGuestName(e.target.value)}
-              disabled={guestLoading || loading || googleLoading}
+              disabled={guestLoading || loading || googleLoading || authLoading}
               className="bg-white"
             />
             <Button
               type="submit"
               variant="ws-primary"
               loading={guestLoading}
-              disabled={loading || googleLoading}
+              disabled={loading || googleLoading || authLoading}
               className="w-full py-2.5 text-sm"
             >
-              Continue as Guest
+              Continue with Name
             </Button>
           </form>
         </div>

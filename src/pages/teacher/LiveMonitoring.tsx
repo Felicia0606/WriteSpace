@@ -4,9 +4,9 @@ import { AppHeader, Avatar, EmptyState } from '@/components/ui';
 import { useAuth } from '@/hooks/useAuth';
 import { useClass } from '@/hooks/useClass';
 import { useGroups } from '@/hooks/useGroup';
+import { useDocument } from '@/hooks/useDocument';
 import { useGroupPresence } from '@/hooks/usePresence';
-import { useDocuments } from '@/hooks/useDocuments';
-import { Group, Document, PresenceEntry } from '@/types';
+import { Group, PresenceEntry } from '@/types';
 import { BRANDING } from '@/config/branding';
 import {
   ArrowLeft,
@@ -25,12 +25,6 @@ export function LiveMonitoring() {
   const { teacherName, logout } = useAuth();
   const { cls, loading: classLoading } = useClass(classId || null);
   const { groups, loading: groupsLoading } = useGroups(classId || null);
-
-  const groupIds = groups.map((g) => g.id);
-  const { documents } = useDocuments(groupIds);
-
-  const getDocumentForGroup = (groupId: string): Document | undefined =>
-    documents.find((d) => d.groupId === groupId);
 
   const handleLogout = async () => {
     try {
@@ -174,7 +168,6 @@ export function LiveMonitoring() {
                     key={group.id}
                     classId={classId || null}
                     group={group}
-                    document={getDocumentForGroup(group.id)}
                     index={index}
                   />
                 ))}
@@ -190,16 +183,15 @@ export function LiveMonitoring() {
 interface GroupMonitoringCardProps {
   classId: string | null;
   group: Group;
-  document: Document | undefined;
   index: number;
 }
 
 function GroupMonitoringCard({
   classId,
   group,
-  document,
   index,
 }: GroupMonitoringCardProps) {
+  const { document, loading: documentLoading } = useDocument(group.id);
   // Use existing RTDB presence hook safely
   const peers = useGroupPresence(classId, group.id);
   const peerList = Object.entries(peers || {});
@@ -265,6 +257,7 @@ function GroupMonitoringCard({
 
         {/* Real-time Document Text Preview */}
         <div className="h-40 rounded-2xl bg-[#faf9f6] p-4 mb-4 border border-slate-100 overflow-y-auto">
+          {document?.title && <h4 className="mb-2 text-sm font-bold text-slate-900">{document.title}</h4>}
           {previewText ? (
             <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-wrap font-normal">
               {previewText}
@@ -272,7 +265,9 @@ function GroupMonitoringCard({
           ) : isEmpty ? (
             <div className="flex flex-col items-center justify-center h-full text-center text-slate-400 py-4">
               <FileText className="h-5 w-5 mb-1 text-slate-300" />
-              <p className="text-xs font-medium">Waiting for first contribution...</p>
+              <p className="text-xs font-medium">
+                {documentLoading ? 'Loading latest writing...' : 'Waiting for first contribution...'}
+              </p>
             </div>
           ) : (
             <div className="flex flex-col items-center justify-center h-full text-center text-slate-400 py-4">

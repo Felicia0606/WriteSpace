@@ -46,7 +46,8 @@ service cloud.firestore {
     }
 
     function isPeerReviewEligible(classId, reviewerGroupId, targetGroupId) {
-      return reviewerGroupId != targetGroupId &&
+      return get(/databases/$(database)/documents/classes/$(classId)).data.get('peercheckEnabled', false) == true &&
+        reviewerGroupId != targetGroupId &&
         isSubmittedGroup(classId, reviewerGroupId) &&
         isSubmittedGroup(classId, targetGroupId) &&
         isCurrentMember(classId, reviewerGroupId);
@@ -68,12 +69,21 @@ service cloud.firestore {
     match /classes/{classId}/groups/{groupId} {
       allow read: if isAuthenticated() && isStudentInClass(classId) || isClassTeacher(classId);
       allow create, delete: if isClassTeacher(classId);
+      allow update: if isTimedSubmission(classId, groupId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'locked', 'submittedAt', 'updatedAt'
+        ]) && getAfter(/databases/$(database)/documents/documents/$(groupId)).data.status == 'SUBMITTED';
       allow update: if isClassTeacher(classId) || (
         isAuthenticated() &&
         resource.data.status == 'WRITING' &&
         resource.data.locked == false &&
         request.resource.data.classId == resource.data.classId &&
-        request.resource.data.maxMembers == resource.data.maxMembers
+        request.resource.data.maxMembers == resource.data.maxMembers &&
+        request.resource.data.status == 'WRITING' &&
+        request.resource.data.locked == false &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'members', 'memberIds', 'updatedAt'
+        ])
       );
     }
 
@@ -81,8 +91,36 @@ service cloud.firestore {
     match /classes/{classId}/students/{studentUid} {
       allow read: if isAuthenticated();
       allow create: if isAuthenticated() && request.auth.uid == studentUid;
-      allow update: if isClassTeacher(classId) || request.auth.uid == studentUid;
+      allow update: if isClassTeacher(classId) || (
+        request.auth.uid == studentUid &&
+        (
+          (
+            resource.data.groupId == '' &&
+            request.resource.data.groupId is string &&
+            request.resource.data.groupId != '' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'uid', 'classId', 'groupId', 'name', 'joinedAt', 'lastSeenAt'
+            ])
+          ) ||
+          (
+            request.resource.data.groupId == resource.data.groupId &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'name', 'joinedAt', 'lastSeenAt'
+            ])
+          )
+        )
+      );
       allow delete: if isClassTeacher(classId);
+    }
+
+    function isTimedSubmission(classId, groupId) {
+      let cls = get(/databases/$(database)/documents/classes/$(classId)).data;
+      return isCurrentMember(classId, groupId) &&
+        cls.get('timerEndsAt', null) != null && cls.get('timerPausedAt', null) == null &&
+        request.time.toMillis() >= cls.timerEndsAt &&
+        resource.data.status == 'WRITING' && resource.data.locked == false &&
+        request.resource.data.status == 'SUBMITTED' && request.resource.data.locked == true &&
+        request.resource.data.classId == resource.data.classId;
     }
 
     // ---- Documents ----
@@ -91,7 +129,18 @@ service cloud.firestore {
       allow read: if isClassTeacher(resource.data.classId) ||
         isStudentInGroup(resource.data.classId, groupId) ||
         (isStudentInClass(resource.data.classId) &&
+         isPeerReviewEligible(resource.data.classId, getStudent(resource.data.classId).groupId, groupId) &&
          resource.data.status in ['SUBMITTED', 'REVIEWING', 'REVIEWED']);
+
+      allow update: if isTimedSubmission(resource.data.classId, groupId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'textContent', 'htmlContent', 'wordCount', 'updatedBy', 'updatedAt', 'status', 'locked', 'version'
+        ]) && getAfter(/databases/$(database)/documents/classes/$(resource.data.classId)/groups/$(groupId)).data.status == 'SUBMITTED';
+
+      allow update: if isCurrentMember(resource.data.classId, groupId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updatedBy', 'updatedAt']) &&
+        request.resource.data.title is string && request.resource.data.title.size() <= 200 &&
+        request.resource.data.updatedBy == request.auth.uid;
 
       // Writes allowed only if teacher OR (student in group AND document NOT locked)
       allow write: if isClassTeacher(resource.data.classId) ||
@@ -358,7 +407,10 @@ service cloud.firestore {
         request.resource.data.voterUid == request.auth.uid &&
         voteId == (request.auth.uid + '_' + request.resource.data.groupId) &&
         exists(/databases/$(database)/documents/classes/$(classId)/groups/$(request.resource.data.groupId)) &&
-        get(/databases/$(database)/documents/classes/$(classId)/groups/$(request.resource.data.groupId)).data.status in ['SUBMITTED', 'REVIEWING', 'REVIEWED'];
+        get(/databases/$(database)/documents/classes/$(classId)/groups/$(request.resource.data.groupId)).data.status in ['SUBMITTED', 'REVIEWING', 'REVIEWED'] &&
+        getStudent(classId).groupId != request.resource.data.groupId &&
+        isSubmittedGroup(classId, getStudent(classId).groupId) &&
+        isStudentInGroup(classId, getStudent(classId).groupId);
       allow update, delete: if false;
     }
 
@@ -369,7 +421,7 @@ service cloud.firestore {
         request.auth.uid == voterUid &&
         request.resource.data.count is int &&
         request.resource.data.count >= 1 &&
-        request.resource.data.count <= get(/databases/$(database)/documents/classes/$(classId)).data.votesPerStudent;
+        request.resource.data.count <= get(/databases/$(database)/documents/classes/$(classId)).data.get('votesPerStudent', 1);
       allow delete: if isClassTeacher(classId);
     }
   }

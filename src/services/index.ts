@@ -196,10 +196,25 @@ export async function registerStudent(data: {
   groupId: string;
   name: string;
 }): Promise<void> {
-  await setDoc(doc(db, `classes/${data.classId}/students`, data.uid), {
-    ...data,
-    joinedAt: serverTimestamp(),
-    lastSeenAt: serverTimestamp(),
+  const studentRef = doc(db, `classes/${data.classId}/students`, data.uid);
+  await runTransaction(db, async (tx) => {
+    const studentSnap = await tx.get(studentRef);
+    if (studentSnap.exists()) {
+      const existing = studentSnap.data();
+      tx.set(studentRef, {
+        ...data,
+        groupId: typeof existing.groupId === 'string' ? existing.groupId : data.groupId,
+        joinedAt: existing.joinedAt ?? serverTimestamp(),
+        lastSeenAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    tx.set(studentRef, {
+      ...data,
+      joinedAt: serverTimestamp(),
+      lastSeenAt: serverTimestamp(),
+    });
   });
 }
 
@@ -525,12 +540,23 @@ export async function joinGroupAtomic(
   const studentRef = doc(db, `classes/${classId}/students`, studentUid);
 
   await runTransaction(db, async (tx) => {
-    const [classSnap, groupSnap] = await Promise.all([tx.get(classRef), tx.get(groupRef)]);
+    const [classSnap, groupSnap, studentSnap] = await Promise.all([
+      tx.get(classRef),
+      tx.get(groupRef),
+      tx.get(studentRef),
+    ]);
     if (!classSnap.exists()) throw new Error('Classroom not found.');
     if (!groupSnap.exists()) throw new Error('Writing group not found.');
 
     const cls = mapClassDoc(classSnap.id, classSnap.data());
     const group = mapGroupDoc(groupSnap.id, groupSnap.data());
+    const enrolledGroupId = studentSnap.exists()
+      ? (studentSnap.data().groupId as string | undefined)
+      : undefined;
+
+    if (enrolledGroupId && enrolledGroupId !== groupId) {
+      throw new Error('You cannot change groups after joining a writing group.');
+    }
 
     if (group.status !== 'WRITING' || group.locked) {
       throw new Error('This group has already submitted its writing.');
@@ -1504,13 +1530,15 @@ export async function castVoteAtomic(params: {
   const voteId = `${voterUid}_${groupId}`;
   const voteRef = doc(db, `classes/${classId}/votes`, voteId);
   const quotaRef = doc(db, `classes/${classId}/voterQuotas`, voterUid);
+  const studentRef = doc(db, `classes/${classId}/students`, voterUid);
 
   await runTransaction(db, async (tx) => {
-    const [classSnap, groupSnap, voteSnap, quotaSnap] = await Promise.all([
+    const [classSnap, groupSnap, voteSnap, quotaSnap, studentSnap] = await Promise.all([
       tx.get(classRef),
       tx.get(groupRef),
       tx.get(voteRef),
       tx.get(quotaRef),
+      tx.get(studentRef),
     ]);
 
     if (!classSnap.exists()) throw new Error('Classroom not found.');
@@ -1522,7 +1550,22 @@ export async function castVoteAtomic(params: {
     if (group.status !== 'SUBMITTED' && group.status !== 'REVIEWING' && group.status !== 'REVIEWED') {
       throw new Error('Votes can only be given to submitted writing.');
     }
-    if (group.members.some((m) => m.uid === voterUid)) {
+    const voterGroupId = studentSnap.exists()
+      ? (studentSnap.data().groupId as string | undefined)
+      : undefined;
+    if (!studentSnap.exists() || !voterGroupId) {
+      throw new Error('Join a writing group before voting.');
+    }
+    const reviewerRef = doc(db, `classes/${classId}/groups`, voterGroupId);
+    const reviewerSnap = await tx.get(reviewerRef);
+    if (!reviewerSnap.exists()) {
+      throw new Error('Your writing group was not found.');
+    }
+    const reviewer = mapGroupDoc(reviewerSnap.id, reviewerSnap.data());
+    if (!['SUBMITTED', 'REVIEWING', 'REVIEWED'].includes(reviewer.status)) {
+      throw new Error('Submit your group writing before voting.');
+    }
+    if (group.id === voterGroupId) {
       throw new Error('Students cannot vote for their own group.');
     }
     if (voteSnap.exists()) {
@@ -1669,4 +1712,48 @@ export async function finalizeExpiredTimerIdempotent(classId: string): Promise<v
     updatedAt: serverTimestamp(),
   });
   await batch.commit();
+}
+
+/** Teacher-controlled comment-only peer review; existing checklist data is retained. */
+export async function setPeercheckEnabled(classId: string, enabled: boolean, teacherId: string): Promise<void> {
+  const groupsSnapshot = await getDocs(collection(db, 'classes/' + classId + '/groups'));
+  await runTransaction(db, async (transaction) => {
+    const classRef = doc(db, 'classes', classId);
+    const classSnapshot = await transaction.get(classRef);
+    if (!classSnapshot.exists() || classSnapshot.data().teacherId !== teacherId) {
+      throw new Error('Only the class teacher can activate Peercheck.');
+    }
+    if (enabled) {
+      if (groupsSnapshot.empty) throw new Error('Create groups before enabling Peercheck.');
+      for (const group of groupsSnapshot.docs) {
+        const current = await transaction.get(group.ref);
+        if (!current.exists() || !['SUBMITTED', 'REVIEWING', 'REVIEWED'].includes(current.data().status)) {
+          throw new Error('All groups must submit before enabling Peercheck.');
+        }
+      }
+    }
+    transaction.update(classRef, { peercheckEnabled: enabled, updatedAt: serverTimestamp() });
+  });
+}
+
+/** Atomically save and submit only this group's writing when the class timer expires. */
+export async function submitExpiredGroup(classId: string, groupId: string, draft: Partial<Pick<Document, 'title' | 'textContent' | 'htmlContent' | 'wordCount' | 'updatedBy'>>): Promise<void> {
+  await runTransaction(db, async (tx) => {
+    const classRef = doc(db, 'classes', classId);
+    const documentRef = doc(db, 'documents', groupId);
+    const groupRef = doc(db, 'classes/' + classId + '/groups', groupId);
+    const [classSnap, documentSnap, groupSnap] = await Promise.all([tx.get(classRef), tx.get(documentRef), tx.get(groupRef)]);
+    if (!classSnap.exists() || !documentSnap.exists() || !groupSnap.exists()) throw new Error('Writing group not found.');
+    const cls = classSnap.data();
+    const writing = documentSnap.data();
+    if (!cls.timerEndsAt || cls.timerPausedAt || Date.now() < toMillis(cls.timerEndsAt)) return;
+    if (writing.classId !== classId || writing.status !== 'WRITING' || writing.locked || groupSnap.data().status !== 'WRITING') return;
+    tx.update(documentRef, { ...draft, status: 'SUBMITTED', locked: true, version: (writing.version || 0) + 1, updatedAt: serverTimestamp() });
+    tx.update(groupRef, { status: 'SUBMITTED', locked: true, submittedAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  });
+}
+
+/** Title remains editable by group members independently of the submitted essay body. */
+export async function updateWritingTitle(groupId: string, title: string, uid: string): Promise<void> {
+  await updateDoc(doc(db, 'documents', groupId), { title: title.slice(0, 200), updatedBy: uid, updatedAt: serverTimestamp() });
 }

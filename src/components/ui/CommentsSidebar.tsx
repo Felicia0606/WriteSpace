@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MessageSquare, Reply, Send, X } from 'lucide-react';
 import { HighlightColor, WritingComment, WRITESPACE_HIGHLIGHT_COLORS } from '@/types';
 import { HighlightColorPicker } from './HighlightColorPicker';
@@ -6,6 +6,7 @@ import { cn } from '@/utils';
 
 interface CommentsSidebarProps {
   comments: WritingComment[];
+  focusedComment?: { id: string; request: number } | null;
   canComment: boolean;
   selectedQuote: string | null;
   highlightColor: HighlightColor;
@@ -23,6 +24,7 @@ interface CommentsSidebarProps {
 
 export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
   comments,
+  focusedComment,
   canComment,
   selectedQuote,
   highlightColor,
@@ -37,6 +39,7 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
   onDeleteReply,
   onSoftDeleteThread,
 }) => {
+  const commentNodes = useRef(new Map<string, HTMLDivElement>());
   const [newBody, setNewBody] = useState('');
   const [replyingTo, setReplyingTo] = useState<string | null>(null);
   const [replyBody, setReplyBody] = useState('');
@@ -66,6 +69,18 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
     );
     return { roots: filteredRoots, repliesByParent: map };
   }, [comments, filter]);
+
+  useEffect(() => {
+    if (!focusedComment) return;
+    setFilter('all');
+  }, [focusedComment]);
+
+  useEffect(() => {
+    if (!focusedComment || filter !== 'all') return;
+    const node = commentNodes.current.get(focusedComment.id);
+    node?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    node?.focus({ preventScroll: true });
+  }, [focusedComment, filter, comments]);
 
   const handleSubmitRoot = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -133,7 +148,10 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
             const replies = repliesByParent[comment.id] || [];
 
             return (
-              <div key={comment.id} className="rounded-2xl border border-slate-100 bg-slate-50/60 p-3.5">
+              <div key={comment.id} tabIndex={-1}
+                ref={(node) => { if (node) commentNodes.current.set(comment.id, node); else commentNodes.current.delete(comment.id); }}
+                className={cn('rounded-2xl border border-slate-100 bg-slate-50/60 p-3.5 outline-none',
+                  focusedComment?.id === comment.id ? 'ring-2 ring-orange-400 bg-orange-50' : undefined)}>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <span

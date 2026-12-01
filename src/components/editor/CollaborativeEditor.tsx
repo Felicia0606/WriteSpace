@@ -1,4 +1,5 @@
-﻿import { useEditor, EditorContent } from '@tiptap/react';
+import { useEffect } from 'react';
+import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Collaboration } from '@tiptap/extension-collaboration';
 import Underline from '@tiptap/extension-underline';
@@ -68,6 +69,8 @@ export function CollaborativeEditor({
       }
     },
   });
+
+  useEffect(() => { editor?.setEditable(editable); }, [editor, editable]);
 
   if (!editor) return null;
 
@@ -154,20 +157,6 @@ function Toolbar({ editor, editable }: { editor: any; editable: boolean }) {
         </button>
       ))}
       <span className="w-px h-6 bg-slate-300 mx-1" />
-      <button
-        onClick={() => editor.chain().focus().toggleBulletList().run()}
-        className="px-2 py-1 rounded hover:bg-slate-200"
-        title="Bullet List"
-      >
-        &#8226;
-      </button>
-      <button
-        onClick={() => editor.chain().focus().toggleOrderedList().run()}
-        className="px-2 py-1 rounded hover:bg-slate-200"
-        title="Numbered List"
-      >
-        1.
-      </button>
     </div>
   );
 }

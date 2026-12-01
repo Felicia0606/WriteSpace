@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button, StatusBadge, Modal, Toast } from '@/components/common';
 import {
@@ -11,11 +11,13 @@ import {
   CommentsSidebar,
 } from '@/components/ui';
 import { CollaborativeEditor } from '@/components/editor/CollaborativeEditor';
+import { PeercheckReading, ReviewSelection } from '@/components/ui/PeercheckReading';
 import { AnnotationHighlighter } from '@/components/editor/AnnotationHighlighter';
 import { WordCounter } from '@/components/editor/WordCounter';
 import { useDocument, useAnnotations } from '@/hooks/useDocument';
+import { fetchDocuments } from '@/hooks/useDocuments';
 import { useClass } from '@/hooks/useClass';
-import { useGroups } from '@/hooks/useGroup';
+import { useGroups, useStudent } from '@/hooks/useGroup';
 import { usePresence } from '@/hooks/usePresence';
 import { useAuth } from '@/hooks/useAuth';
 import {
@@ -26,20 +28,11 @@ import {
   subscribeToWritingComments,
   createWritingComment,
   getDocument,
-  finalizeExpiredTimerIdempotent,
+  submitExpiredGroup,
+  updateWritingTitle,
   updateWritingComment,
   deleteWritingReply,
   softDeleteWritingComment,
-  subscribeToActivePeerReviewChecklist,
-  createOrGetPeerReviewDraft,
-  subscribeToPeerReviewDraft,
-  subscribeToPeerReviewPublished,
-  subscribeToPeerReviewResponses,
-  setPeerReviewCriterion,
-  updatePeerReviewOverallFeedback,
-  submitPeerReview,
-  savePublishedPeerReviewChanges,
-  subscribeToPublishedReviewsForTarget,
 } from '@/services';
 import {
   PresenceEntry,
@@ -47,10 +40,6 @@ import {
   WritingComment,
   HighlightColor,
   Document as WritingDoc,
-  ChecklistVersion,
-  PeerReviewDraft,
-  PeerReviewPublished,
-  ChecklistResponse,
 } from '@/types';
 import { BRANDING } from '@/config/branding';
 import { debounce, calculateWinners, clampVotesPerStudent, sanitizeRichHtml } from '@/utils';
@@ -69,6 +58,7 @@ import {
   Clock3,
   BookOpen,
   Users,
+  LogOut,
 } from 'lucide-react';
 
 export function StudentWorkspace() {
@@ -84,8 +74,21 @@ export function StudentWorkspace() {
   const classId = document?.classId ?? null;
   const { cls } = useClass(classId);
   const { groups } = useGroups(classId);
+  const { student, loading: studentLoading } = useStudent(classId, user?.uid ?? null);
   const currentGroup = groups.find((g) => g.id === groupId);
 
+  useEffect(() => {
+    if (!classId || !groupId || !user?.uid || !student || student.groupId !== groupId) return;
+    localStorage.setItem('studentClassId', classId);
+    localStorage.setItem('studentName', student.name);
+  }, [classId, groupId, student, user?.uid]);
+
+  const [essayTitle, setEssayTitle] = useState('');
+  const titleDirty = useRef(false);
+  const pendingTitle = useRef('');
+  const latestDraft = useRef<Partial<WritingDoc>>({});
+  const autoSubmitting = useRef(false);
+  const nextAutoSubmitAttempt = useRef(0);
   const [content, setContent] = useState('');
   const [htmlContent, setHtmlContent] = useState('');
   const [wordCount, setWordCount] = useState(0);
@@ -98,15 +101,10 @@ export function StudentWorkspace() {
   const [reviewGroupId, setReviewGroupId] = useState<string | null>(null);
   const [reviewDoc, setReviewDoc] = useState<WritingDoc | null>(null);
   const [reviewComments, setReviewComments] = useState<WritingComment[]>([]);
+  const [selectedAnchor, setSelectedAnchor] = useState<ReviewSelection | null>(null);
+  const [focusedComment, setFocusedComment] = useState<{ id: string; request: number } | null>(null);
   const [selectedQuote, setSelectedQuote] = useState<string | null>(null);
   const [highlightColor, setHighlightColor] = useState<HighlightColor>('orange');
-  const [activeChecklist, setActiveChecklist] = useState<ChecklistVersion | null>(null);
-  const [peerDraft, setPeerDraft] = useState<PeerReviewDraft | null>(null);
-  const [publishedReview, setPublishedReview] = useState<PeerReviewPublished | null>(null);
-  const [peerResponses, setPeerResponses] = useState<ChecklistResponse[]>([]);
-  const [receivedReviews, setReceivedReviews] = useState<PeerReviewPublished[]>([]);
-  const [receivedResponseCounts, setReceivedResponseCounts] = useState<Record<string, { checked: number; total: number }>>({});
-  const [peerReviewTab, setPeerReviewTab] = useState<'checklist' | 'comments'>('checklist');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'warning' | 'info' } | null>(null);
 
@@ -128,14 +126,22 @@ export function StudentWorkspace() {
     const interval = window.setInterval(() => {
       const now = Date.now();
       setNowTick(now);
-      if (classId && cls.timerEndsAt && now >= cls.timerEndsAt && (!cls.timerFinalizedAt || cls.timerFinalizedAt < cls.timerEndsAt)) {
-        finalizeExpiredTimerIdempotent(classId).catch((err) => {
-          console.error('Timer finalization error:', err);
-        });
-      }
+
     }, 500);
     return () => window.clearInterval(interval);
   }, [classId, cls?.timerEndsAt, cls?.timerPausedAt, cls?.timerFinalizedAt]);
+
+  const allSubmitted = groups.length > 0 && groups.every((g) => ['SUBMITTED', 'REVIEWING', 'REVIEWED'].includes(g.status));
+  const canPeercheck = cls?.peercheckEnabled === true && allSubmitted;
+  useEffect(() => {
+    if (!canPeercheck) { setReviewGroupId(null); setSelectedQuote(null); }
+  }, [canPeercheck]);
+
+  useEffect(() => {
+    setSelectedQuote(null);
+    setSelectedAnchor(null);
+    setFocusedComment(null);
+  }, [reviewGroupId]);
 
   // Load peer review document & comments when reviewing another group
   useEffect(() => {
@@ -144,87 +150,14 @@ export function StudentWorkspace() {
       setReviewComments([]);
       return;
     }
-    getDocument(reviewGroupId).then(setReviewDoc).catch(console.error);
+    let active = true;
+    setReviewDoc(null);
+    setReviewComments([]);
+    getDocument(reviewGroupId).then((value) => { if (active) setReviewDoc(value); })
+      .catch(() => { if (active) setToast({ message: 'Could not load this writing.', type: 'error' }); });
     const unsub = subscribeToWritingComments(reviewGroupId, setReviewComments);
-    return () => unsub();
+    return () => { active = false; unsub(); };
   }, [reviewGroupId]);
-
-  useEffect(() => {
-    if (!classId || !groupId || !reviewGroupId || !user?.uid) {
-      setActiveChecklist(null);
-      setPeerDraft(null);
-      setPublishedReview(null);
-      setPeerResponses([]);
-      return;
-    }
-
-    const pairId = `${groupId}__${reviewGroupId}`;
-    const unsubChecklist = subscribeToActivePeerReviewChecklist(classId, setActiveChecklist);
-    createOrGetPeerReviewDraft({
-      classId,
-      reviewerGroupId: groupId,
-      targetGroupId: reviewGroupId,
-      uid: user.uid,
-    }).catch(() => {
-      setPeerDraft(null);
-    });
-    const unsubDraft = subscribeToPeerReviewDraft(
-      classId,
-      groupId,
-      reviewGroupId,
-      setPeerDraft
-    );
-    const unsubPublished = subscribeToPeerReviewPublished(
-      classId,
-      groupId,
-      reviewGroupId,
-      setPublishedReview
-    );
-    const unsubResponses = subscribeToPeerReviewResponses(
-      classId,
-      pairId,
-      'draft',
-      setPeerResponses
-    );
-
-    return () => {
-      unsubChecklist();
-      unsubDraft();
-      unsubPublished();
-      unsubResponses();
-    };
-  }, [classId, groupId, reviewGroupId, user?.uid]);
-
-  useEffect(() => {
-    if (!classId || !groupId) {
-      setReceivedReviews([]);
-      return;
-    }
-    return subscribeToPublishedReviewsForTarget(classId, groupId, setReceivedReviews);
-  }, [classId, groupId]);
-
-  useEffect(() => {
-    if (!classId || receivedReviews.length === 0) {
-      setReceivedResponseCounts({});
-      return;
-    }
-    const unsubscribers = receivedReviews.map((review) =>
-      subscribeToPeerReviewResponses(
-        classId,
-        review.id,
-        'published',
-        (responses) =>
-          setReceivedResponseCounts((counts) => ({
-            ...counts,
-            [review.id]: {
-              checked: responses.filter((response) => response.checked).length,
-              total: responses.length,
-            },
-          }))
-      )
-    );
-    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
-  }, [classId, receivedReviews]);
 
   // Filter online group members
   const peerList = Object.entries(peers || {});
@@ -247,16 +180,49 @@ export function StudentWorkspace() {
   }, [cls, nowTick]);
 
   const isTimerExpired = timerInfo?.status === 'expired';
+  const canSaveDraft = useRef(false);
+  canSaveDraft.current = document?.status === 'WRITING' && !document?.locked && !isTimerExpired;
+
+  useEffect(() => {
+    if (!isTimerExpired || !classId || !groupId || document?.status !== 'WRITING' || autoSubmitting.current || Date.now() < nextAutoSubmitAttempt.current) return;
+    autoSubmitting.current = true;
+    nextAutoSubmitAttempt.current = Date.now() + 5000;
+    submitExpiredGroup(classId, groupId, { ...latestDraft.current, updatedBy: user?.uid || '' })
+      .then(() => setToast({ message: 'Time is up. Your group writing has been submitted.', type: 'success' }))
+      .catch((error) => setToast({ message: error.message || 'Auto-submit failed. Reconnecting to retry...', type: 'error' }))
+      .finally(() => { autoSubmitting.current = false; });
+  }, [isTimerExpired, classId, groupId, document?.status, user?.uid, nowTick]);
+
+  useEffect(() => {
+    if (!titleDirty.current) setEssayTitle(document?.title || '');
+  }, [document?.title]);
+
+  const saveTitle = useMemo(() => debounce(async (title: string) => {
+    if (!groupId || !user?.uid) return;
+    try {
+      await updateWritingTitle(groupId, title, user.uid);
+      if (pendingTitle.current === title) {
+        titleDirty.current = false;
+        setSaveStatus('saved');
+      }
+    } catch (error) {
+      setSaveStatus('error');
+      setToast({ message: error instanceof Error ? error.message : 'Could not save title.', type: 'error' });
+    }
+  }, 450), [groupId, user?.uid]);
 
   // Peer review & voting derived state
-  const hasSubmittedOwnGroup = useMemo(() => {
-    if (!user?.uid) return false;
-    return groups.some(
-      (g) =>
-        (g.status === 'SUBMITTED' || g.status === 'REVIEWING' || g.status === 'REVIEWED') &&
-        g.members.some((m) => m.uid === user.uid)
-    );
-  }, [groups, user?.uid]);
+  const isGroupMember = !!user?.uid && !!currentGroup && (
+    currentGroup.members.some((member) => member.uid === user.uid) ||
+    currentGroup.memberIds?.includes(user.uid) === true ||
+    student?.groupId === currentGroup.id
+  );
+  const isOwnGroupByRoute = !!user?.uid && !!groupId && (
+    student?.groupId === groupId ||
+    currentGroup?.members.some((member) => member.uid === user.uid) ||
+    currentGroup?.memberIds?.includes(user.uid) === true
+  );
+  const isJoinedGroupMember = isGroupMember || isOwnGroupByRoute;
 
   const submittedGroups = useMemo(
     () =>
@@ -265,6 +231,27 @@ export function StudentWorkspace() {
       ),
     [groups]
   );
+  const [submittedDocs, setSubmittedDocs] = useState<WritingDoc[]>([]);
+
+  useEffect(() => {
+    if (submittedGroups.length === 0) {
+      setSubmittedDocs([]);
+      return;
+    }
+
+    let active = true;
+    fetchDocuments(submittedGroups.map((group) => group.id))
+      .then((docs) => {
+        if (active) setSubmittedDocs(docs);
+      })
+      .catch(() => {
+        if (active) setSubmittedDocs([]);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [submittedGroups]);
 
   const votesByGroup = useMemo(() => {
     const map: Record<string, { count: number; names: string[]; hasVoted: boolean }> = {};
@@ -297,7 +284,7 @@ export function StudentWorkspace() {
   const debouncedSave = useMemo(
     () =>
       debounce(async (text: string, html: string, wc: number) => {
-        if (!groupId || isTimerExpired) return;
+        if (!groupId || !canSaveDraft.current) return;
         setSaveStatus('saving');
         try {
           await updateDocument(groupId, {
@@ -335,6 +322,7 @@ export function StudentWorkspace() {
       setContent(text);
       const wc = text.trim().split(/\s+/).filter(Boolean).length;
       setWordCount(wc);
+      latestDraft.current = { ...latestDraft.current, textContent: text, htmlContent: sanitizeRichHtml(html), wordCount: wc };
       debouncedSave(text, html, wc);
     },
     [debouncedSave]
@@ -355,8 +343,9 @@ export function StudentWorkspace() {
     setSaveStatus('saving');
     try {
       await updateDocument(groupId, {
-        textContent: content,
+        title: essayTitle,
         htmlContent: sanitizeRichHtml(htmlContent),
+        textContent: content,
         wordCount,
         updatedAt: Date.now(),
         updatedBy: user?.uid || '',
@@ -376,6 +365,8 @@ export function StudentWorkspace() {
     try {
       // Save current content first if any changes exist
       await updateDocument(groupId, {
+        title: essayTitle,
+        htmlContent: sanitizeRichHtml(htmlContent),
         textContent: content,
         wordCount,
         updatedAt: Date.now(),
@@ -394,9 +385,12 @@ export function StudentWorkspace() {
   // Check editing permission based strictly on document lifecycle status & timer
   const isEditable = document?.status === 'WRITING' && !document?.locked && !isTimerExpired;
   const canSubmit = document?.status === 'WRITING' && !isTimerExpired;
+  const ownWritingSubmitted = !!document &&
+    ['SUBMITTED', 'REVIEWING', 'REVIEWED'].includes(document.status);
+  const canVote = isJoinedGroupMember && ownWritingSubmitted;
 
   const handleVote = async (targetGroupId: string) => {
-    if (!classId || !user?.uid) return;
+    if (!canVote || !classId || !user?.uid || votingGroupId) return;
     setVotingGroupId(targetGroupId);
     try {
       await castVoteAtomic({
@@ -413,19 +407,20 @@ export function StudentWorkspace() {
     }
   };
 
-  const handleReviewTextSelection = () => {
-    const sel = window.getSelection()?.toString().trim() || '';
+  const handleReviewTextSelection = (selection: ReviewSelection) => {
+    const sel = selection.text;
     if (!sel) return;
     if (sel.length > 500) {
       setToast({ message: 'Please select 500 characters or fewer to highlight.', type: 'warning' });
       return;
     }
     setSelectedQuote(sel);
+    setSelectedAnchor(selection);
   };
 
   const handleAddReviewComment = async (body: string, parentId?: string | null) => {
-    if (!classId || !reviewGroupId || !user?.uid) return;
-    await createWritingComment({
+    if (!canPeercheck || !classId || !reviewGroupId || !user?.uid) return;
+    const commentId = await createWritingComment({
       classId,
       groupId: reviewGroupId,
       authorId: user.uid,
@@ -435,9 +430,15 @@ export function StudentWorkspace() {
       parentId: parentId ?? null,
       selectedText: parentId ? null : selectedQuote,
       highlightColor: parentId ? null : selectedQuote ? highlightColor : null,
+      anchorStart: !parentId && selectedQuote ? selectedAnchor?.start ?? null : null,
+      anchorEnd: !parentId && selectedQuote ? selectedAnchor?.end ?? null : null,
       documentRevision: reviewDoc?.version ?? null,
     });
-    if (!parentId) setSelectedQuote(null);
+    if (!parentId) {
+      setSelectedQuote(null);
+      setSelectedAnchor(null);
+      setFocusedComment({ id: commentId, request: Date.now() });
+    }
   };
 
   if (loading) {
@@ -467,6 +468,22 @@ export function StudentWorkspace() {
     );
   }
 
+  if (!studentLoading && student && student.groupId !== groupId) {
+    return (
+      <div className="min-h-screen bg-[#fbfaf7] p-8 flex items-center justify-center">
+        <EmptyState
+          title="This is not your writing group"
+          description="Open the workspace for the group you joined. You cannot enter another group's workspace."
+          action={
+            <Button variant="ws-green" onClick={() => navigate('/join')}>
+              Return to Group Selection
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#fbfaf7] font-sans flex flex-col justify-between select-text">
       <div>
@@ -477,9 +494,9 @@ export function StudentWorkspace() {
             <div className="flex items-center gap-3 sm:gap-4">
               <button
                 type="button"
-                onClick={() => navigate('/join')}
+                onClick={() => navigate('/')}
                 className="group flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-800 transition"
-                title="Leave workspace"
+                title="Back to home"
               >
                 <ArrowLeft className="h-4 w-4 transition group-hover:-translate-x-0.5" />
               </button>
@@ -500,7 +517,7 @@ export function StudentWorkspace() {
             <div className="flex items-center gap-2.5 sm:gap-4">
               {timerInfo && (
                 <div
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-mono font-extrabold ${
+                  className={`inline-flex items-center gap-2 rounded-2xl border px-4 py-2 text-xl sm:text-2xl tabular-nums font-mono font-extrabold ${
                     timerInfo.status === 'expired'
                       ? 'border-red-200 bg-red-50 text-red-700'
                       : timerInfo.remaining <= 60 && timerInfo.status === 'running'
@@ -510,7 +527,7 @@ export function StudentWorkspace() {
                       : 'border-slate-200 bg-slate-50 text-slate-800'
                   }`}
                 >
-                  <Clock3 size={13} />
+                  <Clock3 size={22} />
                   <span>
                     {String(Math.floor(timerInfo.remaining / 60)).padStart(2, '0')}:
                     {String(timerInfo.remaining % 60).padStart(2, '0')}
@@ -579,6 +596,20 @@ export function StudentWorkspace() {
               )}
 
               {/* Submit Essay Button */}
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  localStorage.removeItem('studentClassId');
+                  localStorage.removeItem('studentName');
+                  navigate('/join');
+                }}
+                title="Leave class and require the class code next time"
+                className="text-xs font-bold py-2 px-2 sm:px-3"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Leave class</span>
+              </Button>
               {canSubmit ? (
                 <Button
                   size="sm"
@@ -638,6 +669,7 @@ export function StudentWorkspace() {
               <Lock className="h-5 w-5 text-amber-600 shrink-0" />
               <div>
                 <p className="font-bold">
+                  {isTimerExpired && document.status === 'WRITING' && 'Time is up. Submitting your group writing...'}
                   {document.status === 'SUBMITTED' && 'This essay has been submitted for teacher review.'}
                   {document.status === 'REVIEWING' && 'Your teacher is currently reviewing and grading this essay.'}
                   {document.status === 'REVIEWED' && 'Review complete! See teacher annotations and corrections below.'}
@@ -659,6 +691,22 @@ export function StudentWorkspace() {
                   Group Essay Draft
                 </h2>
                 <WordCounter count={wordCount} />
+              </div>
+
+              <div>
+                <label htmlFor="essay-title" className="block text-sm font-bold text-slate-700 mb-2">Essay title</label>
+                <input id="essay-title" type="text" maxLength={200} value={essayTitle}
+                  disabled={!isJoinedGroupMember} placeholder="Enter your essay title..."
+                  className="ws-field text-lg font-semibold disabled:bg-slate-50"
+                  onChange={(event) => {
+                    const title = event.target.value;
+                    titleDirty.current = true;
+                    pendingTitle.current = title;
+                    setEssayTitle(title);
+                    latestDraft.current = { ...latestDraft.current, title };
+                    setSaveStatus('saving');
+                    saveTitle(title);
+                  }} />
               </div>
 
               {/* Collaborative Editor (CRITICAL: ydoc={null} strictly preserved) */}
@@ -710,55 +758,31 @@ export function StudentWorkspace() {
                   Read classmates' submitted essays, leave feedback, and cast your votes.
                 </p>
               </div>
-              {hasSubmittedOwnGroup && (
+              {isJoinedGroupMember && (
                 <span className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-extrabold text-rose-700">
                   {remainingVotes} / {maxVotesAllowed} votes left
                 </span>
               )}
             </div>
 
-            {receivedReviews.length > 0 && (
-              <div className="space-y-2">
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Received reviews</p>
-                {receivedReviews.map((review) => {
-                  const reviewer = groups.find((group) => group.id === review.reviewerGroupId);
-                  const count = receivedResponseCounts[review.id];
-                  return (
-                    <div key={review.id} className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
-                      <p className="text-xs font-extrabold text-slate-900">{reviewer?.name || 'Reviewer group'}</p>
-                      {count && (
-                        <p className="mt-1 text-xs font-bold text-slate-700">
-                          {count.checked}/{count.total} criteria met
-                        </p>
-                      )}
-                      {review.overallFeedback && (
-                        <p className="mt-1 text-xs text-slate-600">{review.overallFeedback}</p>
-                      )}
-                      <p className="mt-1 text-[11px] text-slate-400">
-                        Submitted {review.submittedAt ? new Date(review.submittedAt).toLocaleString() : ''}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {!hasSubmittedOwnGroup ? (
+            {!canPeercheck && (
               <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center space-y-2">
                 <Lock className="mx-auto h-6 w-6 text-slate-400" />
                 <p className="text-sm font-bold text-slate-700">Peer Review Locked</p>
                 <p className="text-xs text-slate-500">
-                  Submit your group's writing to unlock peer review.
+                  Reading and comments open when your teacher activates Peercheck. You can already vote for submitted writing below.
                 </p>
               </div>
-            ) : submittedGroups.length === 0 ? (
+            )}
+            {submittedGroups.length === 0 ? (
               <p className="text-xs text-slate-400 italic">No submitted essays in this classroom yet.</p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {submittedGroups.map((g) => {
-                  const isOwn = g.members.some((m) => m.uid === user?.uid);
+                  const isOwn = g.id === groupId;
                   const voteInfo = votesByGroup[g.id] ?? { count: 0, names: [], hasVoted: false };
                   const isWinner = winnerIds.has(g.id);
+                  const submittedTitle = submittedDocs.find((doc) => doc.groupId === g.id)?.title?.trim();
 
                   return (
                     <div
@@ -769,6 +793,9 @@ export function StudentWorkspace() {
                         <div className="flex items-start justify-between gap-2">
                           <div>
                             <h3 className="text-sm font-extrabold text-slate-900">{g.name}</h3>
+                            <p className="mt-1 line-clamp-2 text-sm font-bold text-slate-700">
+                              {submittedTitle || 'Untitled essay'}
+                            </p>
                             <p className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
                               <Users size={12} /> {g.members.map((m) => m.name).join(', ') || 'No members'}
                             </p>
@@ -781,16 +808,17 @@ export function StudentWorkspace() {
                       <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70">
                         <button
                           type="button"
+                          disabled={!canPeercheck}
                           onClick={() => setReviewGroupId(g.id)}
                           className="ws-btn-secondary py-1.5 px-3 text-xs"
                         >
-                          <MessageSquare size={13} /> Read & Comment
+                          <MessageSquare size={13} /> {canPeercheck ? 'Read & Comment' : 'Waiting for Peercheck'}
                         </button>
                         <VoteButton
                           isOwnGroup={isOwn}
                           hasVoted={voteInfo.hasVoted}
                           remainingVotes={remainingVotes}
-                          isEligible={hasSubmittedOwnGroup}
+                          isEligible={canVote}
                           loading={votingGroupId === g.id}
                           onVote={() => handleVote(g.id)}
                         />
@@ -814,159 +842,60 @@ export function StudentWorkspace() {
 
       {/* Peer Review Modal (Read-only essay + 360px CommentsSidebar) */}
       <Modal
-        open={!!reviewGroupId}
+        open={!!reviewGroupId && canPeercheck}
         onClose={() => {
           setReviewGroupId(null);
           setSelectedQuote(null);
         }}
         title={groups.find((g) => g.id === reviewGroupId)?.name || 'Peer Review'}
-        size="lg"
+        size="xl"
       >
         <div className="flex flex-col lg:flex-row gap-6 items-start">
           <div
-            onMouseUp={handleReviewTextSelection}
-            className="flex-1 w-full rounded-2xl border border-slate-200 bg-white p-6 min-h-[300px] max-h-[70vh] overflow-y-auto text-sm text-slate-800 leading-relaxed whitespace-pre-wrap select-text"
+            className="flex-1 min-w-0 w-full rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 min-h-[45vh] lg:min-h-[65vh] max-h-[72vh] overflow-y-auto text-base text-slate-800 leading-8"
           >
+            {reviewDoc?.title && <h2 className="text-2xl font-bold mb-5">{reviewDoc.title}</h2>}
             {reviewDoc?.textContent ? (
-              reviewDoc.textContent
+              <PeercheckReading content={reviewDoc.textContent} comments={reviewComments}
+                activeCommentId={focusedComment?.id} onSelect={handleReviewTextSelection}
+                onCommentClick={(id) => setFocusedComment({ id, request: Date.now() })} />
             ) : (
               <span className="text-slate-400 italic">This group has not written any content yet.</span>
             )}
           </div>
-          <aside className="w-full lg:w-[360px] shrink-0">
-            <div className="flex gap-2 rounded-2xl bg-slate-100 p-1 mb-3">
-              {(['checklist', 'comments'] as const).map((tab) => (
-                <button
-                  type="button"
-                  key={tab}
-                  onClick={() => setPeerReviewTab(tab)}
-                  className={`flex-1 rounded-xl px-3 py-2 text-xs font-bold capitalize ${
-                    peerReviewTab === tab ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
-                  }`}
-                >
-                  {tab}
-                </button>
-              ))}
-            </div>
-
-            {peerReviewTab === 'checklist' ? (
-              <div className="rounded-3xl border border-slate-200 bg-white p-4 space-y-4">
-                <div>
-                  <p className="text-base font-extrabold text-slate-900">Peer Review Checklist</p>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Reviewing: {groups.find((g) => g.id === reviewGroupId)?.name || 'Target group'}
-                  </p>
-                  {currentGroup && (
-                    <p className="text-xs text-slate-500">Reviewed by: {currentGroup.name}</p>
-                  )}
+          <aside className="w-full lg:w-[360px] shrink-0 space-y-3">
+            {reviewGroupId && (
+              <div className="rounded-2xl border border-rose-200 bg-rose-50/50 p-4 space-y-3">
+                <p className="text-sm font-bold text-slate-900">Vote for this writing</p>
+                <p className="text-xs text-slate-600">Finished commenting? Give this group your vote here.</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <VoteCount count={votesByGroup[reviewGroupId]?.count ?? 0} />
+                  <VoteButton
+                    isOwnGroup={reviewGroupId === groupId}
+                    hasVoted={votesByGroup[reviewGroupId]?.hasVoted ?? false}
+                    remainingVotes={remainingVotes}
+                    isEligible={canVote}
+                    loading={votingGroupId !== null}
+                    onVote={() => handleVote(reviewGroupId)}
+                  />
                 </div>
-
-                {!activeChecklist ? (
-                  <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500">
-                    No checklist provided yet
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {activeChecklist.criteria.map((criterion) => {
-                      const response = peerResponses.find((item) => item.criterionId === criterion.criterionId);
-                      return (
-                        <label key={criterion.criterionId} className="flex items-start gap-2 rounded-xl border border-slate-100 p-2.5 text-xs text-slate-700">
-                          <input
-                            type="checkbox"
-                            checked={response?.checked ?? false}
-                            disabled={!peerDraft}
-                            onChange={(event) => {
-                              if (!classId || !groupId || !reviewGroupId || !user?.uid) return;
-                              setPeerReviewCriterion(
-                                classId,
-                                groupId,
-                                reviewGroupId,
-                                criterion.criterionId,
-                                event.target.checked,
-                                user.uid
-                              ).catch((error: Error) => setToast({ message: error.message, type: 'error' }));
-                            }}
-                          />
-                          <span>{criterion.text}</span>
-                        </label>
-                      );
-                    })}
-                    <p className="text-xs font-bold text-slate-600">
-                      {peerResponses.filter((response) => response.checked).length}/{activeChecklist.criteria.length} criteria met
-                    </p>
-                    <label className="block text-xs font-bold text-slate-600">
-                      Overall feedback
-                      <textarea
-                        rows={4}
-                        value={peerDraft?.overallFeedback ?? ''}
-                        onChange={(event) => {
-                          if (!classId || !groupId || !reviewGroupId || !user?.uid) return;
-                          updatePeerReviewOverallFeedback(
-                            classId,
-                            groupId,
-                            reviewGroupId,
-                            user.uid,
-                            event.target.value
-                          ).catch((error: Error) => setToast({ message: error.message, type: 'error' }));
-                        }}
-                        className="ws-field mt-1.5 resize-none"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      disabled={!peerDraft}
-                      onClick={async () => {
-                        if (!classId || !groupId || !reviewGroupId || !user?.uid) return;
-                        try {
-                          if (publishedReview) {
-                            await savePublishedPeerReviewChanges({
-                              classId,
-                              reviewerGroupId: groupId,
-                              targetGroupId: reviewGroupId,
-                              uid: user.uid,
-                            });
-                            setToast({ message: 'Review changes saved', type: 'success' });
-                          } else {
-                            await submitPeerReview({
-                              classId,
-                              reviewerGroupId: groupId,
-                              targetGroupId: reviewGroupId,
-                              uid: user.uid,
-                            });
-                            setToast({ message: 'Review submitted', type: 'success' });
-                          }
-                        } catch (error: unknown) {
-                          setToast({
-                            message: error instanceof Error ? error.message : 'Could not submit review',
-                            type: 'error',
-                          });
-                        }
-                      }}
-                      className="ws-btn-primary w-full py-2.5 text-xs"
-                    >
-                      {publishedReview ? 'Save changes' : 'Submit review'}
-                    </button>
-                    {publishedReview && (
-                      <p className="text-xs font-bold text-green-700">Review submitted</p>
-                    )}
-                  </div>
-                )}
               </div>
-            ) : (
+            )}
               <CommentsSidebar
+                key={reviewGroupId}
                 comments={reviewComments}
-                canComment={hasSubmittedOwnGroup}
+                focusedComment={focusedComment}
+                canComment={canPeercheck}
                 currentUserId={user?.uid}
                 selectedQuote={selectedQuote}
                 highlightColor={highlightColor}
                 onHighlightColorChange={setHighlightColor}
-                onClearSelection={() => setSelectedQuote(null)}
+                onClearSelection={() => { setSelectedQuote(null); setSelectedAnchor(null); }}
                 onAddComment={handleAddReviewComment}
                 onEditComment={(commentId, body) => updateWritingComment(commentId, body)}
                 onDeleteReply={(commentId) => deleteWritingReply(commentId)}
                 onSoftDeleteThread={(commentId) => softDeleteWritingComment(commentId, user?.uid || '')}
               />
-            )}
           </aside>
         </div>
       </Modal>

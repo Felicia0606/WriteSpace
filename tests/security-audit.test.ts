@@ -56,6 +56,18 @@ describe('Security Rules Audit', () => {
     );
   });
 
+  test('restricts voting to submitted reviewer membership', () => {
+    expect(rulesContent).toContain(
+      'getStudent(classId).groupId != request.resource.data.groupId'
+    );
+    expect(rulesContent).toContain(
+      'isSubmittedGroup(classId, getStudent(classId).groupId)'
+    );
+    expect(rulesContent).toContain(
+      'isStudentInGroup(classId, getStudent(classId).groupId)'
+    );
+  });
+
   test('RTDB rules enforce authentication', () => {
     const rtdbContent = readFileSync(
       resolve(__dirname, '../firebase.json'),

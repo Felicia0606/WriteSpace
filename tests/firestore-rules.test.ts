@@ -33,6 +33,7 @@ describeRules('Firestore Peer Review Rules', () => {
       await setDoc(doc(db, 'classes', 'class-1'), {
         id: 'class-1',
         teacherId: 'teacher-1',
+        peercheckEnabled: true,
         votesPerStudent: 3,
       });
       await setDoc(doc(db, 'classes/class-1/groups/reviewer-1'), {

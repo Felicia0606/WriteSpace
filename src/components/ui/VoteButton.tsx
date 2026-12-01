@@ -38,7 +38,7 @@ export const VoteButton: React.FC<VoteButtonProps> = ({
   if (!isEligible) {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-400">
-        <Lock size={13} /> Submit to vote
+        <Lock size={13} /> Join a group to vote
       </span>
     );
   }

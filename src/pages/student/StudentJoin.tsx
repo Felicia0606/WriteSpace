@@ -1,27 +1,86 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, Input, StatusBadge, Toast } from '@/components/common';
 import { AuthShell } from '@/components/ui';
 import { useAuth } from '@/hooks/useAuth';
 import { useGroups } from '@/hooks/useGroup';
-import { getClassByCode, registerStudent, updateStudentGroup } from '@/services';
+import { getClassByCode, getClassById, getStudentByUid, joinGroupAtomic, registerStudent } from '@/services';
 import { Group } from '@/types';
 import { Users, ArrowRight, CheckCircle2 } from 'lucide-react';
 
 export function StudentJoin() {
   const [classCode, setClassCode] = useState('');
-  const [name, setName] = useState('');
+  const [name, setName] = useState(() => localStorage.getItem('studentName') || '');
   const [step, setStep] = useState(1);
   const [classId, setClassId] = useState<string | null>(null);
   const [classNameTitle, setClassNameTitle] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [resumeLoading, setResumeLoading] = useState(false);
   const [joiningGroup, setJoiningGroup] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
-  const { loginStudent, user } = useAuth();
+  const { loginStudent, user, loading: authLoading } = useAuth();
+  const location = useLocation();
   const navigate = useNavigate();
   const { groups } = useGroups(classId);
+  const skipResume = (location.state as { skipStudentResume?: boolean } | null)?.skipStudentResume === true;
+
+  useEffect(() => {
+    if (authLoading || !user?.isAnonymous || skipResume) return;
+    const savedClassId = localStorage.getItem('studentClassId');
+    if (!savedClassId) return;
+
+    let active = true;
+    setResumeLoading(true);
+    Promise.all([
+      getClassById(savedClassId),
+      getStudentByUid(savedClassId, user.uid),
+    ])
+      .then(async ([savedClass, savedStudent]) => {
+        if (!active) return;
+        if (!savedClass) {
+          localStorage.removeItem('studentClassId');
+          localStorage.removeItem('studentName');
+          setError('Your saved class is no longer available. Enter the class code to join another class.');
+          return;
+        }
+
+        const savedName = savedStudent?.name || localStorage.getItem('studentName') || user.displayName || '';
+        if (!savedStudent) {
+          localStorage.removeItem('studentClassId');
+          localStorage.removeItem('studentName');
+          setError('Your saved class membership was not found. Enter the class code to join again.');
+          return;
+        }
+        if (!savedName) {
+          setError('Please enter your name to restore your class.');
+          return;
+        }
+        if (!active) return;
+        localStorage.setItem('studentName', savedName);
+        setName(savedName);
+        setClassId(savedClass.id);
+        setClassNameTitle(savedClass.title || 'Writing Classroom');
+        if (savedStudent?.groupId) {
+          navigate(`/student/workspace/${savedStudent.groupId}`, { replace: true });
+        } else {
+          setStep(2);
+        }
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setError(err instanceof Error ? `Could not restore your saved class: ${err.message}` : 'Could not restore your saved class.');
+        }
+      })
+      .finally(() => {
+        if (active) setResumeLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authLoading, user, skipResume, navigate]);
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -37,8 +96,8 @@ export function StudentJoin() {
     setError('');
     setLoading(true);
     try {
-      const cred = await loginStudent();
-      if (!cred?.user) throw new Error('Authentication failed');
+      const studentUser = user?.isAnonymous ? user : (await loginStudent()).user;
+      if (!studentUser) throw new Error('Authentication failed');
 
       const cls = await getClassByCode(classCode.trim().toUpperCase());
       if (!cls) {
@@ -47,12 +106,19 @@ export function StudentJoin() {
       }
 
       await registerStudent({
-        uid: cred.user.uid,
+        uid: studentUser.uid,
         classId: cls.id,
         groupId: '',
         name: name.trim(),
       });
+      const registeredStudent = await getStudentByUid(cls.id, studentUser.uid);
 
+      localStorage.setItem('studentClassId', cls.id);
+      localStorage.setItem('studentName', name.trim());
+      if (registeredStudent?.groupId) {
+        navigate(`/student/workspace/${registeredStudent.groupId}`, { replace: true });
+        return;
+      }
       setClassId(cls.id);
       setClassNameTitle(cls.title || 'Writing Classroom');
       setStep(2);
@@ -67,7 +133,9 @@ export function StudentJoin() {
     if (!user || !classId) return;
     setJoiningGroup(group.id);
     try {
-      await updateStudentGroup(classId, user.uid, group.id);
+      await joinGroupAtomic(classId, group.id, user.uid, name.trim());
+      localStorage.setItem('studentClassId', classId);
+      localStorage.setItem('studentName', name.trim());
       setToast({ message: `Joined ${group.name}! Redirecting to workspace...`, type: 'success' });
       setTimeout(() => {
         navigate(`/student/workspace/${group.id}`);
@@ -77,6 +145,28 @@ export function StudentJoin() {
       setJoiningGroup(null);
     }
   };
+
+  const handleLeaveClass = () => {
+    localStorage.removeItem('studentClassId');
+    localStorage.removeItem('studentName');
+    setClassId(null);
+    setClassNameTitle('');
+    setName('');
+    setClassCode('');
+    setStep(1);
+    setError('');
+  };
+
+  if (resumeLoading) {
+    return (
+      <div className="min-h-screen bg-[#fbfaf7] flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-spin rounded-full border-4 border-green-600 border-t-transparent" />
+          <p className="text-sm font-bold text-slate-500">Restoring your class...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <AuthShell
@@ -140,6 +230,9 @@ export function StudentJoin() {
               required
               disabled={loading}
             />
+            <p className="-mt-2 text-xs text-slate-400">
+              If you already have a guest session on this browser, use the same name to continue that account.
+            </p>
 
             <Button
               type="submit"
@@ -163,15 +256,21 @@ export function StudentJoin() {
               ) : (
                 groups.map((group) => {
                   const isSelected = joiningGroup === group.id;
+                  const isUnavailable =
+                    group.status !== 'WRITING' ||
+                    group.locked ||
+                    group.members.length >= (group.maxMembers ?? 4);
                   return (
                     <button
                       key={group.id}
                       type="button"
-                      disabled={joiningGroup !== null}
+                      disabled={joiningGroup !== null || isUnavailable}
                       onClick={() => handleSelectGroup(group)}
                       className={`group w-full flex items-center justify-between p-4 rounded-2xl border-2 transition text-left focus:outline-none ${
                         isSelected
                           ? 'border-green-600 bg-green-50/60 shadow-sm'
+                          : isUnavailable
+                          ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
                           : 'border-slate-200 bg-white hover:border-green-500 hover:bg-green-50/30'
                       }`}
                     >
@@ -207,10 +306,10 @@ export function StudentJoin() {
               type="button"
               variant="secondary"
               className="w-full mt-2"
-              onClick={() => setStep(1)}
+              onClick={handleLeaveClass}
               disabled={joiningGroup !== null}
             >
-              Back to Code Entry
+              Leave class and enter another code
             </Button>
           </div>
         )}

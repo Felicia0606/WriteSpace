@@ -417,6 +417,8 @@ export function ReviewMode() {
                   <WordCounter count={wordCount} />
                 </div>
 
+                {document?.title && <h2 className="mb-4 text-2xl font-bold text-slate-900">{document.title}</h2>}
+
                 {/* Collaborative Editor (ydoc preserved as null, existing implementation) */}
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-2">
                   <CollaborativeEditor
