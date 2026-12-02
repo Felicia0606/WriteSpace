@@ -58,6 +58,64 @@ service cloud.firestore {
         isCurrentMember(classId, targetGroupId);
     }
 
+    function isVoteQuotaIncrease(classId, voterUid, groupId) {
+      let quotaPath = /databases/$(database)/documents/classes/$(classId)/voterQuotas/$(voterUid);
+      let quotaAfter = getAfter(quotaPath).data;
+      return existsAfter(quotaPath) &&
+        quotaAfter.uid == voterUid &&
+        quotaAfter.classId == classId &&
+        quotaAfter.lastVotedGroupId == groupId &&
+        quotaAfter.count <= get(/databases/$(database)/documents/classes/$(classId)).data.get('votesPerStudent', 1) &&
+        (
+          (!exists(quotaPath) && quotaAfter.count == 1) ||
+          (exists(quotaPath) && quotaAfter.count == get(quotaPath).data.count + 1)
+        );
+    }
+
+    function isVoteQuotaCancellation(classId, voterUid, groupId) {
+      let quotaPath = /databases/$(database)/documents/classes/$(classId)/voterQuotas/$(voterUid);
+      return exists(quotaPath) &&
+        getAfter(quotaPath).data.uid == voterUid &&
+        getAfter(quotaPath).data.classId == classId &&
+        getAfter(quotaPath).data.count == get(quotaPath).data.count - 1 &&
+        getAfter(quotaPath).data.lastCancelledGroupId == groupId;
+    }
+
+    function isNewQuotaForVote(classId, voterUid) {
+      let groupId = request.resource.data.lastVotedGroupId;
+      let votePath = /databases/$(database)/documents/classes/$(classId)/votes/$(voterUid + '_' + groupId);
+      return groupId is string &&
+        existsAfter(votePath) &&
+        !exists(votePath) &&
+        getAfter(votePath).data.classId == classId &&
+        getAfter(votePath).data.groupId == groupId &&
+        getAfter(votePath).data.voterUid == voterUid;
+    }
+
+    function isIncreasedQuotaForVote(classId, voterUid) {
+      let groupId = request.resource.data.lastVotedGroupId;
+      let votePath = /databases/$(database)/documents/classes/$(classId)/votes/$(voterUid + '_' + groupId);
+      return groupId is string &&
+        request.resource.data.count == resource.data.count + 1 &&
+        existsAfter(votePath) &&
+        !exists(votePath) &&
+        getAfter(votePath).data.classId == classId &&
+        getAfter(votePath).data.groupId == groupId &&
+        getAfter(votePath).data.voterUid == voterUid;
+    }
+
+    function isDecreasedQuotaForVote(classId, voterUid) {
+      let groupId = request.resource.data.lastCancelledGroupId;
+      let votePath = /databases/$(database)/documents/classes/$(classId)/votes/$(voterUid + '_' + groupId);
+      return groupId is string &&
+        request.resource.data.count == resource.data.count - 1 &&
+        exists(votePath) &&
+        !existsAfter(votePath) &&
+        get(votePath).data.classId == classId &&
+        get(votePath).data.groupId == groupId &&
+        get(votePath).data.voterUid == voterUid;
+    }
+
     // ---- Classes ----
     match /classes/{classId} {
       allow read: if isAuthenticated();
@@ -260,14 +318,7 @@ service cloud.firestore {
         request.resource.data.criterionIds is list &&
         request.resource.data.criterionIds.size() > 0;
       allow update: if false;
-      allow delete: if isStudentInClass(classId) &&
-        resource.data.voterUid == request.auth.uid &&
-        voteId == (request.auth.uid + '_' + resource.data.groupId) &&
-        exists(/databases/$(database)/documents/classes/$(classId)/voterQuotas/$(request.auth.uid)) &&
-        getAfter(/databases/$(database)/documents/classes/$(classId)/voterQuotas/$(request.auth.uid)).data.count ==
-          get(/databases/$(database)/documents/classes/$(classId)/voterQuotas/$(request.auth.uid)).data.count - 1 &&
-        getAfter(/databases/$(database)/documents/classes/$(classId)/voterQuotas/$(request.auth.uid)).data.lastCancelledGroupId ==
-          resource.data.groupId;
+      allow delete: if false;
     }
 
     // ---- Private Shared Peer Review Draft ----
@@ -412,32 +463,73 @@ service cloud.firestore {
     match /classes/{classId}/votes/{voteId} {
       allow read: if isClassTeacher(classId) || isStudentInClass(classId);
       allow create: if isStudentInClass(classId) &&
+        request.resource.data.keys().hasOnly([
+          'classId', 'groupId', 'voterUid', 'voterName', 'createdAt'
+        ]) &&
+        request.resource.data.classId == classId &&
+        request.resource.data.groupId is string &&
         request.resource.data.voterUid == request.auth.uid &&
+        request.resource.data.voterName is string &&
+        request.resource.data.voterName.size() <= 60 &&
+        request.resource.data.createdAt is timestamp &&
         voteId == (request.auth.uid + '_' + request.resource.data.groupId) &&
         exists(/databases/$(database)/documents/classes/$(classId)/groups/$(request.resource.data.groupId)) &&
         get(/databases/$(database)/documents/classes/$(classId)/groups/$(request.resource.data.groupId)).data.status in ['SUBMITTED', 'REVIEWING', 'REVIEWED'] &&
         getStudent(classId).groupId != request.resource.data.groupId &&
         isSubmittedGroup(classId, getStudent(classId).groupId) &&
-        isStudentInGroup(classId, getStudent(classId).groupId);
-      allow update, delete: if false;
+        isStudentInGroup(classId, getStudent(classId).groupId) &&
+        isVoteQuotaIncrease(classId, request.auth.uid, request.resource.data.groupId);
+      allow update: if false;
+      allow delete: if isStudentInClass(classId) &&
+        resource.data.classId == classId &&
+        resource.data.voterUid == request.auth.uid &&
+        voteId == (request.auth.uid + '_' + resource.data.groupId) &&
+        isVoteQuotaCancellation(classId, request.auth.uid, resource.data.groupId);
     }
 
     // ---- Voter Quotas ----
     match /classes/{classId}/voterQuotas/{voterUid} {
       allow read: if isClassTeacher(classId) || (isAuthenticated() && request.auth.uid == voterUid);
-      allow create, update: if isStudentInClass(classId) &&
+      allow create: if isStudentInClass(classId) &&
         request.auth.uid == voterUid &&
+        request.resource.data.keys().hasOnly([
+          'uid', 'classId', 'count', 'updatedAt', 'lastVotedGroupId'
+        ]) &&
+        request.resource.data.keys().hasAll([
+          'uid', 'classId', 'count', 'updatedAt', 'lastVotedGroupId'
+        ]) &&
+        request.resource.data.uid == voterUid &&
+        request.resource.data.classId == classId &&
         request.resource.data.count is int &&
-        request.resource.data.count >= 1 &&
-        request.resource.data.count <= get(/databases/$(database)/documents/classes/$(classId)).data.get('votesPerStudent', 1);
+        request.resource.data.count == 1 &&
+        request.resource.data.updatedAt is timestamp &&
+        request.resource.data.lastVotedGroupId is string &&
+        request.resource.data.count <= get(/databases/$(database)/documents/classes/$(classId)).data.get('votesPerStudent', 1) &&
+        isNewQuotaForVote(classId, voterUid);
       allow update: if isStudentInClass(classId) &&
         request.auth.uid == voterUid &&
+        request.resource.data.uid == voterUid &&
+        request.resource.data.classId == classId &&
         request.resource.data.count is int &&
         request.resource.data.count >= 0 &&
-        request.resource.data.count == resource.data.count - 1 &&
-        request.resource.data.lastCancelledGroupId is string &&
-        exists(/databases/$(database)/documents/classes/$(classId)/votes/$(request.auth.uid + '_' + request.resource.data.lastCancelledGroupId)) &&
-        !existsAfter(/databases/$(database)/documents/classes/$(classId)/votes/$(request.auth.uid + '_' + request.resource.data.lastCancelledGroupId));
+        request.resource.data.updatedAt is timestamp &&
+        (
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'count', 'updatedAt', 'lastVotedGroupId'
+            ]) &&
+            request.resource.data.lastVotedGroupId is string &&
+            request.resource.data.count <= get(/databases/$(database)/documents/classes/$(classId)).data.get('votesPerStudent', 1) &&
+            isIncreasedQuotaForVote(classId, voterUid)
+          ) ||
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'count', 'updatedAt', 'lastCancelledGroupId'
+            ]) &&
+            request.resource.data.lastCancelledGroupId is string &&
+            isDecreasedQuotaForVote(classId, voterUid)
+          )
+        );
       allow delete: if isClassTeacher(classId);
     }
   }
