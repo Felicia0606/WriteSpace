@@ -25,6 +25,7 @@ import {
   submitDocument,
   subscribeToVotes,
   castVoteAtomic,
+  cancelVoteAtomic,
   subscribeToWritingComments,
   createWritingComment,
   getDocument,
@@ -98,6 +99,7 @@ export function StudentWorkspace() {
   const [submitLoading, setSubmitLoading] = useState(false);
   const [votes, setVotes] = useState<Vote[]>([]);
   const [votingGroupId, setVotingGroupId] = useState<string | null>(null);
+  const [isCancellingVote, setIsCancellingVote] = useState(false);
   const [reviewGroupId, setReviewGroupId] = useState<string | null>(null);
   const [reviewDoc, setReviewDoc] = useState<WritingDoc | null>(null);
   const [reviewComments, setReviewComments] = useState<WritingComment[]>([]);
@@ -179,9 +181,10 @@ export function StudentWorkspace() {
     return null;
   }, [cls, nowTick]);
 
+  const hasTimerStarted = Boolean(cls?.timerStartedAt);
   const isTimerExpired = timerInfo?.status === 'expired';
   const canSaveDraft = useRef(false);
-  canSaveDraft.current = document?.status === 'WRITING' && !document?.locked && !isTimerExpired;
+  canSaveDraft.current = hasTimerStarted && document?.status === 'WRITING' && !document?.locked && !isTimerExpired;
 
   useEffect(() => {
     if (!isTimerExpired || !classId || !groupId || document?.status !== 'WRITING' || autoSubmitting.current || Date.now() < nextAutoSubmitAttempt.current) return;
@@ -198,7 +201,7 @@ export function StudentWorkspace() {
   }, [document?.title]);
 
   const saveTitle = useMemo(() => debounce(async (title: string) => {
-    if (!groupId || !user?.uid) return;
+    if (!hasTimerStarted || !groupId || !user?.uid) return;
     try {
       await updateWritingTitle(groupId, title, user.uid);
       if (pendingTitle.current === title) {
@@ -209,7 +212,7 @@ export function StudentWorkspace() {
       setSaveStatus('error');
       setToast({ message: error instanceof Error ? error.message : 'Could not save title.', type: 'error' });
     }
-  }, 450), [groupId, user?.uid]);
+  }, 450), [groupId, hasTimerStarted, user?.uid]);
 
   // Peer review & voting derived state
   const isGroupMember = !!user?.uid && !!currentGroup && (
@@ -339,7 +342,7 @@ export function StudentWorkspace() {
 
   // Manual save trigger (Save Draft)
   const handleManualSave = async () => {
-    if (!groupId) return;
+    if (!groupId || !hasTimerStarted || document?.status !== 'WRITING' || document.locked || isTimerExpired) return;
     setSaveStatus('saving');
     try {
       await updateDocument(groupId, {
@@ -360,7 +363,7 @@ export function StudentWorkspace() {
 
   // Submit flow
   const handleConfirmSubmit = async () => {
-    if (!groupId) return;
+    if (!groupId || !hasTimerStarted || document?.status !== 'WRITING' || isTimerExpired) return;
     setSubmitLoading(true);
     try {
       // Save current content first if any changes exist
@@ -383,8 +386,8 @@ export function StudentWorkspace() {
   };
 
   // Check editing permission based strictly on document lifecycle status & timer
-  const isEditable = document?.status === 'WRITING' && !document?.locked && !isTimerExpired;
-  const canSubmit = document?.status === 'WRITING' && !isTimerExpired;
+  const isEditable = hasTimerStarted && document?.status === 'WRITING' && !document?.locked && !isTimerExpired;
+  const canSubmit = hasTimerStarted && document?.status === 'WRITING' && !isTimerExpired;
   const ownWritingSubmitted = !!document &&
     ['SUBMITTED', 'REVIEWING', 'REVIEWED'].includes(document.status);
   const canVote = isJoinedGroupMember && ownWritingSubmitted;
@@ -392,6 +395,7 @@ export function StudentWorkspace() {
   const handleVote = async (targetGroupId: string) => {
     if (!canVote || !classId || !user?.uid || votingGroupId) return;
     setVotingGroupId(targetGroupId);
+    setIsCancellingVote(false);
     try {
       await castVoteAtomic({
         classId,
@@ -404,6 +408,25 @@ export function StudentWorkspace() {
       setToast({ message: err.message || 'Could not cast vote', type: 'error' });
     } finally {
       setVotingGroupId(null);
+    }
+  };
+
+  const handleCancelVote = async (targetGroupId: string) => {
+    if (!canVote || !classId || !user?.uid || votingGroupId) return;
+    setVotingGroupId(targetGroupId);
+    setIsCancellingVote(true);
+    try {
+      await cancelVoteAtomic({
+        classId,
+        groupId: targetGroupId,
+        voterUid: user.uid,
+      });
+      setToast({ message: 'Vote canceled. Your vote is available again.', type: 'success' });
+    } catch (err: any) {
+      setToast({ message: err.message || 'Could not cancel vote', type: 'error' });
+    } finally {
+      setVotingGroupId(null);
+      setIsCancellingVote(false);
     }
   };
 
@@ -669,6 +692,7 @@ export function StudentWorkspace() {
               <Lock className="h-5 w-5 text-amber-600 shrink-0" />
               <div>
                 <p className="font-bold">
+                  {!hasTimerStarted && document.status === 'WRITING' && 'Waiting for your teacher to start the timer.'}
                   {isTimerExpired && document.status === 'WRITING' && 'Time is up. Submitting your group writing...'}
                   {document.status === 'SUBMITTED' && 'This essay has been submitted for teacher review.'}
                   {document.status === 'REVIEWING' && 'Your teacher is currently reviewing and grading this essay.'}
@@ -676,7 +700,9 @@ export function StudentWorkspace() {
                   {document.status === 'LOCKED' && 'This document is temporarily locked by your teacher.'}
                 </p>
                 <p className="text-amber-700/90 text-xs mt-0.5">
-                  Editing is currently disabled. You can still read the document and review annotations.
+                  {!hasTimerStarted && document.status === 'WRITING'
+                    ? 'You can enter a title and start writing after the timer begins.'
+                    : 'Editing is currently disabled. You can still read the document and review annotations.'}
                 </p>
               </div>
             </div>
@@ -696,7 +722,7 @@ export function StudentWorkspace() {
               <div>
                 <label htmlFor="essay-title" className="block text-sm font-bold text-slate-700 mb-2">Essay title</label>
                 <input id="essay-title" type="text" maxLength={200} value={essayTitle}
-                  disabled={!isJoinedGroupMember} placeholder="Enter your essay title..."
+                  disabled={!isJoinedGroupMember || !hasTimerStarted} placeholder="Enter your essay title..."
                   className="ws-field text-lg font-semibold disabled:bg-slate-50"
                   onChange={(event) => {
                     const title = event.target.value;
@@ -820,7 +846,9 @@ export function StudentWorkspace() {
                           remainingVotes={remainingVotes}
                           isEligible={canVote}
                           loading={votingGroupId === g.id}
+                          isCancelling={isCancellingVote}
                           onVote={() => handleVote(g.id)}
+                          onCancelVote={() => handleCancelVote(g.id)}
                         />
                       </div>
                     </div>
@@ -876,7 +904,9 @@ export function StudentWorkspace() {
                     remainingVotes={remainingVotes}
                     isEligible={canVote}
                     loading={votingGroupId !== null}
+                    isCancelling={isCancellingVote}
                     onVote={() => handleVote(reviewGroupId)}
+                    onCancelVote={() => handleCancelVote(reviewGroupId)}
                   />
                 </div>
               </div>

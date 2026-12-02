@@ -1598,6 +1598,52 @@ export async function castVoteAtomic(params: {
   });
 }
 
+export async function cancelVoteAtomic(params: {
+  classId: string;
+  groupId: string;
+  voterUid: string;
+}): Promise<void> {
+  const { classId, groupId, voterUid } = params;
+  const voteRef = doc(db, `classes/${classId}/votes`, `${voterUid}_${groupId}`);
+  const quotaRef = doc(db, `classes/${classId}/voterQuotas`, voterUid);
+  const studentRef = doc(db, `classes/${classId}/students`, voterUid);
+
+  await runTransaction(db, async (tx) => {
+    const [voteSnap, quotaSnap, studentSnap] = await Promise.all([
+      tx.get(voteRef),
+      tx.get(quotaRef),
+      tx.get(studentRef),
+    ]);
+
+    if (!studentSnap.exists() || voterUid !== studentSnap.id) {
+      throw new Error('Join this classroom before canceling a vote.');
+    }
+    if (!voteSnap.exists()) {
+      throw new Error('This vote was already canceled or could not be found.');
+    }
+
+    const vote = voteSnap.data();
+    if (vote.voterUid !== voterUid || vote.groupId !== groupId) {
+      throw new Error('You can only cancel your own vote.');
+    }
+    if (!quotaSnap.exists()) {
+      throw new Error('Vote quota could not be found. Please contact your teacher.');
+    }
+
+    const quotaCount = quotaSnap.data().count;
+    if (!Number.isInteger(quotaCount) || quotaCount < 1) {
+      throw new Error('Vote quota is out of sync. Please contact your teacher.');
+    }
+
+    tx.delete(voteRef);
+    tx.update(quotaRef, {
+      count: quotaCount - 1,
+      updatedAt: serverTimestamp(),
+      lastCancelledGroupId: groupId,
+    });
+  });
+}
+
 export function subscribeToVotes(
   classId: string,
   cb: (votes: Vote[]) => void,

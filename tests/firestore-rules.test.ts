@@ -9,7 +9,7 @@ import {
   initializeTestEnvironment,
   RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, runTransaction, setDoc } from 'firebase/firestore';
 
 const shouldRun = process.env.RUN_RULES_EMULATOR === '1';
 const describeRules = shouldRun ? describe : describe.skip;
@@ -119,6 +119,47 @@ describeRules('Firestore Peer Review Rules', () => {
 
   afterAll(async () => {
     await env.cleanup();
+  });
+
+  test('student can only cancel their own vote while restoring quota atomically', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, 'classes/class-1/votes/student-a_target-1'), {
+        classId: 'class-1',
+        groupId: 'target-1',
+        voterUid: 'student-a',
+        voterName: 'Student A',
+      });
+      await setDoc(doc(db, 'classes/class-1/voterQuotas/student-a'), {
+        uid: 'student-a',
+        classId: 'class-1',
+        count: 1,
+      });
+    });
+
+    const voterDb = env.authenticatedContext('student-a').firestore();
+    const voterVoteRef = doc(voterDb, 'classes/class-1/votes/student-a_target-1');
+    const voterQuotaRef = doc(voterDb, 'classes/class-1/voterQuotas/student-a');
+    const outsiderDb = env.authenticatedContext('student-b').firestore();
+
+    await assertFails(deleteDoc(voterVoteRef));
+    await assertFails(runTransaction(
+      outsiderDb,
+      async (tx) => {
+        tx.delete(doc(outsiderDb, 'classes/class-1/votes/student-a_target-1'));
+        tx.update(doc(outsiderDb, 'classes/class-1/voterQuotas/student-a'), {
+          count: 0,
+          lastCancelledGroupId: 'target-1',
+        });
+      }
+    ));
+    await assertSucceeds(runTransaction(voterDb, async (tx) => {
+      tx.delete(voterVoteRef);
+      tx.update(voterQuotaRef, {
+        count: 0,
+        lastCancelledGroupId: 'target-1',
+      });
+    }));
   });
 
   test('reviewer member can read private draft', async () => {

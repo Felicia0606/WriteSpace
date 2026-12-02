@@ -259,7 +259,15 @@ service cloud.firestore {
         request.resource.data.criteria.size() > 0 &&
         request.resource.data.criterionIds is list &&
         request.resource.data.criterionIds.size() > 0;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isStudentInClass(classId) &&
+        resource.data.voterUid == request.auth.uid &&
+        voteId == (request.auth.uid + '_' + resource.data.groupId) &&
+        exists(/databases/$(database)/documents/classes/$(classId)/voterQuotas/$(request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/classes/$(classId)/voterQuotas/$(request.auth.uid)).data.count ==
+          get(/databases/$(database)/documents/classes/$(classId)/voterQuotas/$(request.auth.uid)).data.count - 1 &&
+        getAfter(/databases/$(database)/documents/classes/$(classId)/voterQuotas/$(request.auth.uid)).data.lastCancelledGroupId ==
+          resource.data.groupId;
     }
 
     // ---- Private Shared Peer Review Draft ----
@@ -422,6 +430,14 @@ service cloud.firestore {
         request.resource.data.count is int &&
         request.resource.data.count >= 1 &&
         request.resource.data.count <= get(/databases/$(database)/documents/classes/$(classId)).data.get('votesPerStudent', 1);
+      allow update: if isStudentInClass(classId) &&
+        request.auth.uid == voterUid &&
+        request.resource.data.count is int &&
+        request.resource.data.count >= 0 &&
+        request.resource.data.count == resource.data.count - 1 &&
+        request.resource.data.lastCancelledGroupId is string &&
+        exists(/databases/$(database)/documents/classes/$(classId)/votes/$(request.auth.uid + '_' + request.resource.data.lastCancelledGroupId)) &&
+        !existsAfter(/databases/$(database)/documents/classes/$(classId)/votes/$(request.auth.uid + '_' + request.resource.data.lastCancelledGroupId));
       allow delete: if isClassTeacher(classId);
     }
   }

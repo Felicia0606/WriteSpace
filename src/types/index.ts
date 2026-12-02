@@ -245,4 +245,5 @@ export interface VoterQuota {
   classId: string;
   count: number;
   updatedAt: number;
+  lastCancelledGroupId?: string;
 }

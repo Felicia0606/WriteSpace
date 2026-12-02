@@ -8,7 +8,9 @@ interface VoteButtonProps {
   remainingVotes: number;
   isEligible: boolean;
   loading?: boolean;
+  isCancelling?: boolean;
   onVote: () => void;
+  onCancelVote: () => void;
 }
 
 export const VoteButton: React.FC<VoteButtonProps> = ({
@@ -17,7 +19,9 @@ export const VoteButton: React.FC<VoteButtonProps> = ({
   remainingVotes,
   isEligible,
   loading = false,
+  isCancelling = false,
   onVote,
+  onCancelVote,
 }) => {
   if (isOwnGroup) {
     return (
@@ -28,10 +32,23 @@ export const VoteButton: React.FC<VoteButtonProps> = ({
   }
 
   if (hasVoted) {
+    if (!isEligible) {
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700">
+          <Check size={14} /> Vote given
+        </span>
+      );
+    }
+
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700">
-        <Check size={14} /> Vote given
-      </span>
+      <button
+        type="button"
+        disabled={loading}
+        onClick={onCancelVote}
+        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        <Check size={14} /> {loading && isCancelling ? 'Undoing...' : 'Undo vote'}
+      </button>
     );
   }
 
