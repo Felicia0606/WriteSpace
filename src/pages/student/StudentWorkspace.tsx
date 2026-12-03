@@ -759,6 +759,7 @@ export function StudentWorkspace() {
                   content={document?.htmlContent || document?.textContent || ''}
                   onChange={handleContentChange}
                   onHtmlChange={handleHtmlChange}
+                  className="[&_.ProseMirror]:min-h-[320px] sm:[&_.ProseMirror]:min-h-[400px]"
                   editable={isEditable}
                   user={{ name: userName, color: userColor }}
                 />
