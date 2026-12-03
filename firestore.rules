@@ -53,6 +53,92 @@ service cloud.firestore {
         isCurrentMember(classId, reviewerGroupId);
     }
 
+    function isAtomicMemberAppend(classId, groupId) {
+      let studentPath = /databases/$(database)/documents/classes/$(classId)/students/$(request.auth.uid);
+      let oldMembers = resource.data.get('members', []);
+      let newMembers = request.resource.data.get('members', []);
+      let oldMemberIds = resource.data.get('memberIds', []);
+      let newMemberIds = request.resource.data.get('memberIds', []);
+      let studentAfter = getAfter(studentPath).data;
+      return isAuthenticated() &&
+        exists(studentPath) &&
+        get(studentPath).data.groupId == '' &&
+        studentAfter.uid == request.auth.uid &&
+        studentAfter.classId == classId &&
+        studentAfter.groupId == groupId &&
+        oldMembers is list &&
+        newMembers is list &&
+        oldMemberIds is list &&
+        newMemberIds is list &&
+        newMembers.hasAll(oldMembers) &&
+        newMembers.size() == oldMembers.size() + 1 &&
+        newMembers[oldMembers.size()].get('uid', '') == request.auth.uid &&
+        newMembers[oldMembers.size()].get('name', '') == studentAfter.name &&
+        newMembers[oldMembers.size()].get('name', '').size() >= 2 &&
+        newMembers[oldMembers.size()].get('name', '').size() <= 60 &&
+        newMembers[oldMembers.size()].get('normalizedName', '') is string &&
+        newMembers[oldMembers.size()].get('joinedAt', null) is number &&
+        (
+          (!('memberIds' in resource.data) && !('memberIds' in request.resource.data)) ||
+          (
+            'memberIds' in resource.data &&
+            oldMemberIds is list &&
+            newMemberIds is list &&
+            newMemberIds.hasAll(oldMemberIds) &&
+            newMemberIds.size() == oldMemberIds.size() + 1 &&
+            !(request.auth.uid in oldMemberIds) &&
+            request.auth.uid in newMemberIds
+          )
+        );
+    }
+
+    function isWritingMemberJoin(classId, groupId) {
+      return isAtomicMemberAppend(classId, groupId) &&
+        resource.data.status == 'WRITING' &&
+        resource.data.locked == false &&
+        request.resource.data.classId == resource.data.classId &&
+        request.resource.data.status == 'WRITING' &&
+        request.resource.data.locked == false &&
+        request.resource.data.get('maxMembers', 4) == resource.data.get('maxMembers', 4) &&
+        request.resource.data.members.size() <= resource.data.get('maxMembers', 4) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'members', 'memberIds', 'updatedAt'
+        ]);
+    }
+
+    function isPeercheckMemberJoin(classId, groupId) {
+      return isAtomicMemberAppend(classId, groupId) &&
+        get(/databases/$(database)/documents/classes/$(classId)).data.get('peercheckEnabled', false) == true &&
+        resource.data.status in ['SUBMITTED', 'REVIEWING', 'REVIEWED'] &&
+        resource.data.locked == true &&
+        request.resource.data.classId == resource.data.classId &&
+        request.resource.data.status == resource.data.status &&
+        request.resource.data.locked == true &&
+        request.resource.data.get('maxMembers', 4) == resource.data.get('maxMembers', 4) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'members', 'memberIds', 'updatedAt'
+        ]);
+    }
+
+    function isMemberInGroupAfterJoin(classId, groupId) {
+      let groupPath = /databases/$(database)/documents/classes/$(classId)/groups/$(groupId);
+      let groupAfter = getAfter(groupPath).data;
+      let memberIds = groupAfter.get('memberIds', []);
+      let members = groupAfter.get('members', []);
+      return existsAfter(groupPath) &&
+        groupAfter.classId == classId &&
+        (
+          (memberIds is list && request.auth.uid in memberIds) ||
+          (
+            !('memberIds' in groupAfter) &&
+            members is list &&
+            members.size() > 0 &&
+            members[members.size() - 1].get('uid', '') == request.auth.uid &&
+            members[members.size() - 1].get('name', '') == request.resource.data.get('name', '')
+          )
+        );
+    }
+
     function isPublishedReadMember(classId, targetGroupId) {
       return isClassTeacher(classId) ||
         isCurrentMember(classId, targetGroupId);
@@ -132,16 +218,8 @@ service cloud.firestore {
           'status', 'locked', 'submittedAt', 'updatedAt'
         ]) && getAfter(/databases/$(database)/documents/documents/$(groupId)).data.status == 'SUBMITTED';
       allow update: if isClassTeacher(classId) || (
-        isAuthenticated() &&
-        resource.data.status == 'WRITING' &&
-        resource.data.locked == false &&
-        request.resource.data.classId == resource.data.classId &&
-        request.resource.data.get('maxMembers', 4) == resource.data.get('maxMembers', 4) &&
-        request.resource.data.status == 'WRITING' &&
-        request.resource.data.locked == false &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'members', 'memberIds', 'updatedAt'
-        ])
+        isPeercheckMemberJoin(classId, groupId) ||
+        isWritingMemberJoin(classId, groupId)
       );
     }
 
@@ -156,6 +234,7 @@ service cloud.firestore {
             resource.data.groupId == '' &&
             request.resource.data.groupId is string &&
             request.resource.data.groupId != '' &&
+            isMemberInGroupAfterJoin(classId, request.resource.data.groupId) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'uid', 'classId', 'groupId', 'name', 'joinedAt', 'lastSeenAt'
             ])
@@ -196,6 +275,8 @@ service cloud.firestore {
         ]) && getAfter(/databases/$(database)/documents/classes/$(resource.data.classId)/groups/$(groupId)).data.status == 'SUBMITTED';
 
       allow update: if isCurrentMember(resource.data.classId, groupId) &&
+        resource.data.status == 'WRITING' &&
+        resource.data.locked == false &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updatedBy', 'updatedAt']) &&
         request.resource.data.title is string && request.resource.data.title.size() <= 200 &&
         request.resource.data.updatedBy == request.auth.uid;

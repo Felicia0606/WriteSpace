@@ -23,6 +23,7 @@ export function StudentJoin() {
   const [step, setStep] = useState(1);
   const [classId, setClassId] = useState<string | null>(null);
   const [classNameTitle, setClassNameTitle] = useState('');
+  const [peercheckEnabled, setPeercheckEnabled] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [resumeLoading, setResumeLoading] = useState(false);
@@ -100,6 +101,7 @@ export function StudentJoin() {
         setName(savedName);
         setClassId(savedClass.id);
         setClassNameTitle(savedClass.title || 'Writing Classroom');
+        setPeercheckEnabled(savedClass.peercheckEnabled === true);
         if (savedStudent.groupId) {
           navigate(`/student/workspace/${savedStudent.groupId}`, { replace: true });
         } else {
@@ -163,6 +165,7 @@ export function StudentJoin() {
         return;
       }
 
+      setPeercheckEnabled(cls.peercheckEnabled === true);
       const isTeacherAccount = !!studentUser && (
         !studentUser.isAnonymous ||
         getAuthRole() === 'teacher' ||
@@ -226,7 +229,12 @@ export function StudentJoin() {
     try {
       await joinGroupAtomic(classId, group.id, user.uid, name.trim());
       setStudentSessionGroup(user.uid, classId, group.id);
-      setToast({ message: `Joined ${group.name}! Redirecting to workspace...`, type: 'success' });
+      setToast({
+        message: group.status === 'WRITING'
+          ? `Joined ${group.name}! Redirecting to workspace...`
+          : `Joined ${group.name} for Peercheck. The submitted essay is read-only.`,
+        type: 'success',
+      });
       setTimeout(() => {
         navigate(`/student/workspace/${group.id}`);
       }, 800);
@@ -240,6 +248,7 @@ export function StudentJoin() {
     clearStudentSession();
     setClassId(null);
     setClassNameTitle('');
+    setPeercheckEnabled(false);
     setName('');
     setClassCode('');
     setStep(1);
@@ -251,6 +260,7 @@ export function StudentJoin() {
       await endStudentSession(logout);
       setClassId(null);
       setClassNameTitle('');
+      setPeercheckEnabled(false);
       setName('');
       setClassCode('');
       setStep(1);
@@ -277,7 +287,9 @@ export function StudentJoin() {
       subtitle={
         step === 1
           ? 'Enter your class code and name to jump into your collaborative writing session.'
-          : `You are in ${classNameTitle}. Select an available writing group to begin.`
+          : peercheckEnabled
+            ? `You are in ${classNameTitle}. Choose an open group to write, or a submitted group to peercheck.`
+            : `You are in ${classNameTitle}. Select an available writing group to begin.`
       }
       quote="“Write with confidence. Collaborate with care. Your voice matters in every word.”"
       quoteAuthor="Student Collaborative Space"
@@ -360,10 +372,14 @@ export function StudentJoin() {
               ) : (
                 groups.map((group) => {
                   const isSelected = joiningGroup === group.id;
-                  const isUnavailable =
+                  const canJoinForPeercheck = peercheckEnabled &&
+                    group.locked &&
+                    ['SUBMITTED', 'REVIEWING', 'REVIEWED'].includes(group.status);
+                  const isUnavailable = !canJoinForPeercheck && (
                     group.status !== 'WRITING' ||
                     group.locked ||
-                    group.members.length >= (group.maxMembers ?? 4);
+                    group.members.length >= (group.maxMembers ?? 4)
+                  );
                   return (
                     <button
                       key={group.id}
@@ -388,6 +404,7 @@ export function StudentJoin() {
                           </div>
                           <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
                             <span>{group.members.length} member(s)</span>
+                            {canJoinForPeercheck && <span>Peercheck only · Read-only</span>}
                           </div>
                         </div>
                       </div>
