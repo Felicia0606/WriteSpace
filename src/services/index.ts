@@ -558,24 +558,24 @@ export async function joinGroupAtomic(
       throw new Error('You cannot change groups after joining a writing group.');
     }
 
-    if (group.status !== 'WRITING' || group.locked) {
+    const isWritingJoin = group.status === 'WRITING' && !group.locked;
+    const isPeercheckJoin =
+      cls.peercheckEnabled === true &&
+      group.locked &&
+      ['SUBMITTED', 'REVIEWING', 'REVIEWED'].includes(group.status);
+    if (!isWritingJoin && !isPeercheckJoin) {
       throw new Error('This group has already submitted its writing.');
     }
-    if (cls.timerEndsAt && !cls.timerPausedAt && Date.now() >= cls.timerEndsAt) {
+    if (isWritingJoin && cls.timerEndsAt && !cls.timerPausedAt && Date.now() >= cls.timerEndsAt) {
       throw new Error('Writing time has expired.');
     }
 
     const members = [...group.members];
     const existingByUid = members.find((m) => m.uid === studentUid);
     if (existingByUid) {
-      // Idempotent reconnect
-      tx.update(
-        groupRef,
-        {
-          memberIds: Array.from(new Set([...(group.memberIds ?? []), studentUid])),
-          updatedAt: serverTimestamp(),
-        }
-      );
+      if (Array.isArray(group.memberIds) && !group.memberIds.includes(studentUid)) {
+        throw new Error('This group has an incomplete membership record. Contact your teacher.');
+      }
       tx.set(
         studentRef,
         {
@@ -590,16 +590,18 @@ export async function joinGroupAtomic(
       return;
     }
 
-    const maxMembers = clampMaxMembers(group.maxMembers ?? 4);
-    if (members.length >= maxMembers) {
-      throw new Error(`This group is full (${maxMembers}/${maxMembers} members).`);
-    }
+    if (isWritingJoin) {
+      const maxMembers = clampMaxMembers(group.maxMembers ?? 4);
+      if (members.length >= maxMembers) {
+        throw new Error(`This group is full (${maxMembers}/${maxMembers} members).`);
+      }
 
-    const duplicateName = members.some(
-      (m) => (m.normalizedName ?? normalizeName(m.name)) === normName
-    );
-    if (duplicateName) {
-      throw new Error('Another student with this name is already in this group.');
+      const duplicateName = members.some(
+        (m) => (m.normalizedName ?? normalizeName(m.name)) === normName
+      );
+      if (duplicateName) {
+        throw new Error('Another student with this name is already in this group.');
+      }
     }
 
     members.push({
@@ -609,11 +611,18 @@ export async function joinGroupAtomic(
       joinedAt: Date.now(),
     });
 
-    tx.update(groupRef, {
+    const groupUpdate: {
+      members: typeof members;
+      memberIds?: string[];
+      updatedAt: ReturnType<typeof serverTimestamp>;
+    } = {
       members,
-      memberIds: [...(Array.isArray(group.memberIds) ? group.memberIds : []), studentUid],
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (Array.isArray(group.memberIds)) {
+      groupUpdate.memberIds = [...group.memberIds, studentUid];
+    }
+    tx.update(groupRef, groupUpdate);
     tx.set(
       studentRef,
       {

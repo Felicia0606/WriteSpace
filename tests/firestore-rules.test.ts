@@ -16,6 +16,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 
 const shouldRun = process.env.RUN_RULES_EMULATOR === '1';
@@ -206,11 +207,206 @@ describeRules('Firestore Peer Review Rules', () => {
     await assertSucceeds(runTransaction(db, async (tx) => {
       tx.update(doc(db, 'classes/class-1/groups/legacy-writing-group'), {
         members: [{ uid: 'legacy-joiner', name: 'Legacy Joiner', normalizedName: 'legacy joiner', joinedAt: 1 }],
-        memberIds: ['legacy-joiner'],
         updatedAt: serverTimestamp(),
       });
       tx.update(doc(db, 'classes/class-1/students/legacy-joiner'), {
         groupId: 'legacy-writing-group',
+        joinedAt: serverTimestamp(),
+        lastSeenAt: serverTimestamp(),
+      });
+    }));
+  });
+
+  test('students cannot claim a group without matching group membership', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'classes/class-1/students/unrelated-student'), {
+        uid: 'unrelated-student',
+        classId: 'class-1',
+        groupId: '',
+        name: 'Unrelated Student',
+      });
+    });
+
+    const db = env.authenticatedContext('unrelated-student').firestore();
+    await assertFails(updateDoc(doc(db, 'classes/class-1/students/unrelated-student'), {
+      groupId: 'reviewer-1',
+    }));
+  });
+
+  test('writing joins append one member and enforce the group capacity', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, 'classes/class-1/groups/writing-capacity-group'), {
+        classId: 'class-1',
+        members: [{ uid: 'existing-member', name: 'Existing Member', joinedAt: 1 }],
+        memberIds: ['existing-member'],
+        maxMembers: 2,
+        status: 'WRITING',
+        locked: false,
+      });
+      await setDoc(doc(db, 'classes/class-1/students/writing-joiner'), {
+        uid: 'writing-joiner',
+        classId: 'class-1',
+        groupId: '',
+        name: 'Writing Joiner',
+      });
+      await setDoc(doc(db, 'classes/class-1/groups/full-writing-group'), {
+        classId: 'class-1',
+        members: [{ uid: 'full-member', name: 'Full Member', joinedAt: 1 }],
+        memberIds: ['full-member'],
+        maxMembers: 1,
+        status: 'WRITING',
+        locked: false,
+      });
+      await setDoc(doc(db, 'classes/class-1/students/full-group-joiner'), {
+        uid: 'full-group-joiner',
+        classId: 'class-1',
+        groupId: '',
+        name: 'Full Group Joiner',
+      });
+    });
+
+    const joinerDb = env.authenticatedContext('writing-joiner').firestore();
+    await assertSucceeds(runTransaction(joinerDb, async (tx) => {
+      tx.update(doc(joinerDb, 'classes/class-1/groups/writing-capacity-group'), {
+        members: [
+          { uid: 'existing-member', name: 'Existing Member', joinedAt: 1 },
+          { uid: 'writing-joiner', name: 'Writing Joiner', normalizedName: 'writing joiner', joinedAt: 2 },
+        ],
+        memberIds: ['existing-member', 'writing-joiner'],
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(joinerDb, 'classes/class-1/students/writing-joiner'), {
+        groupId: 'writing-capacity-group',
+        joinedAt: serverTimestamp(),
+        lastSeenAt: serverTimestamp(),
+      });
+    }));
+
+    const fullGroupDb = env.authenticatedContext('full-group-joiner').firestore();
+    await assertFails(runTransaction(fullGroupDb, async (tx) => {
+      tx.update(doc(fullGroupDb, 'classes/class-1/groups/full-writing-group'), {
+        members: [
+          { uid: 'full-member', name: 'Full Member', joinedAt: 1 },
+          { uid: 'full-group-joiner', name: 'Full Group Joiner', normalizedName: 'full group joiner', joinedAt: 2 },
+        ],
+        memberIds: ['full-member', 'full-group-joiner'],
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(fullGroupDb, 'classes/class-1/students/full-group-joiner'), {
+        groupId: 'full-writing-group',
+        joinedAt: serverTimestamp(),
+        lastSeenAt: serverTimestamp(),
+      });
+    }));
+  });
+
+  test('a new student can join a full submitted group for peercheck but cannot edit its essay', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, 'classes/class-1/groups/peercheck-only-group'), {
+        classId: 'class-1',
+        name: 'Submitted Group',
+        maxMembers: 1,
+        members: [{ uid: 'original-member', name: 'Original Member', joinedAt: 1 }],
+        memberIds: ['original-member'],
+        status: 'SUBMITTED',
+        locked: true,
+      });
+      await setDoc(doc(db, 'classes/class-1/students/peercheck-joiner'), {
+        uid: 'peercheck-joiner',
+        classId: 'class-1',
+        groupId: '',
+        name: 'Returning Student',
+      });
+      await setDoc(doc(db, 'documents/peercheck-only-group'), {
+        classId: 'class-1',
+        groupId: 'peercheck-only-group',
+        title: 'Submitted essay',
+        textContent: 'Original text',
+        htmlContent: '<p>Original text</p>',
+        wordCount: 2,
+        status: 'SUBMITTED',
+        locked: true,
+        updatedBy: 'original-member',
+        updatedAt: new Date(1),
+        version: 1,
+      });
+    });
+
+    const db = env.authenticatedContext('peercheck-joiner').firestore();
+    await assertSucceeds(runTransaction(db, async (tx) => {
+      tx.update(doc(db, 'classes/class-1/groups/peercheck-only-group'), {
+        members: [
+          { uid: 'original-member', name: 'Original Member', joinedAt: 1 },
+          { uid: 'peercheck-joiner', name: 'Returning Student', normalizedName: 'returning student', joinedAt: 2 },
+        ],
+        memberIds: ['original-member', 'peercheck-joiner'],
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(db, 'classes/class-1/students/peercheck-joiner'), {
+        groupId: 'peercheck-only-group',
+        joinedAt: serverTimestamp(),
+        lastSeenAt: serverTimestamp(),
+      });
+    }));
+
+    await assertFails(updateDoc(doc(db, 'documents/peercheck-only-group'), {
+      textContent: 'Changed essay',
+      updatedBy: 'peercheck-joiner',
+      updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(db, 'documents/peercheck-only-group'), {
+      title: 'Changed title',
+      updatedBy: 'peercheck-joiner',
+      updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(db, 'classes/class-1/groups/peercheck-only-group'), {
+      status: 'WRITING',
+      locked: false,
+    }));
+  });
+
+  test('submitted-group peercheck joins are denied when peercheck is disabled', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, 'classes/class-peercheck-disabled'), {
+        id: 'class-peercheck-disabled',
+        teacherId: 'teacher-1',
+        peercheckEnabled: false,
+      });
+      await setDoc(doc(db, 'classes/class-peercheck-disabled/groups/submitted-group'), {
+        classId: 'class-peercheck-disabled',
+        members: [{ uid: 'existing-member', name: 'Existing Member', joinedAt: 1 }],
+        memberIds: ['existing-member'],
+        status: 'SUBMITTED',
+        locked: true,
+      });
+      await setDoc(doc(db, 'classes/class-peercheck-disabled/students/peercheck-disabled-joiner'), {
+        uid: 'peercheck-disabled-joiner',
+        classId: 'class-peercheck-disabled',
+        groupId: '',
+        name: 'Peercheck Disabled Joiner',
+      });
+    });
+
+    const db = env.authenticatedContext('peercheck-disabled-joiner').firestore();
+    await assertFails(runTransaction(db, async (tx) => {
+      tx.update(doc(db, 'classes/class-peercheck-disabled/groups/submitted-group'), {
+        members: [
+          { uid: 'existing-member', name: 'Existing Member', joinedAt: 1 },
+          {
+            uid: 'peercheck-disabled-joiner',
+            name: 'Peercheck Disabled Joiner',
+            normalizedName: 'peercheck disabled joiner',
+            joinedAt: 2,
+          },
+        ],
+        memberIds: ['existing-member', 'peercheck-disabled-joiner'],
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(db, 'classes/class-peercheck-disabled/students/peercheck-disabled-joiner'), {
+        groupId: 'submitted-group',
         joinedAt: serverTimestamp(),
         lastSeenAt: serverTimestamp(),
       });

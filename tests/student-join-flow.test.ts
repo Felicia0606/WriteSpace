@@ -47,7 +47,7 @@ vi.mock('@/services', () => ({
 
 import { StudentJoin } from '@/pages/student/StudentJoin';
 
-const classOne = { id: 'class-1', title: 'Class One', status: 'ACTIVE' };
+const classOne = { id: 'class-1', title: 'Class One', status: 'ACTIVE', peercheckEnabled: false };
 const classTwo = { id: 'class-2', title: 'Class Two', status: 'ACTIVE' };
 
 function renderJoin() {
@@ -84,7 +84,14 @@ describe('student class joining and session restoration', () => {
     sessionStorage.clear();
     mock.user = null;
     mock.authUserCount = 0;
-    mock.groups = [{ ...mock.groups[0], classId: 'class-1', status: 'WRITING', locked: false }];
+    mock.groups = [{
+      ...mock.groups[0],
+      classId: 'class-1',
+      members: [],
+      status: 'WRITING',
+      locked: false,
+      maxMembers: 4,
+    }];
     mock.loginStudent.mockImplementation(async () => {
       mock.authUserCount += 1;
       mock.user = { uid: `student-${mock.authUserCount}`, isAnonymous: true, displayName: null };
@@ -204,6 +211,62 @@ describe('student class joining and session restoration', () => {
       name: 'New Session Name',
     });
     expect(mock.logout).not.toHaveBeenCalled();
+  });
+
+  it('lets a new student join a full submitted group for peercheck', async () => {
+    mock.getClassByCode.mockResolvedValue({ ...classOne, peercheckEnabled: true });
+    mock.groups = [{
+      ...mock.groups[0],
+      members: [
+        { uid: 'old-1', name: 'Student One' },
+        { uid: 'old-2', name: 'Student Two' },
+        { uid: 'old-3', name: 'Student Three' },
+        { uid: 'old-4', name: 'Student Four' },
+      ],
+      status: 'SUBMITTED',
+      locked: true,
+      maxMembers: 4,
+    }];
+
+    renderJoin();
+    await submitClassCode('ABC123');
+
+    const submittedGroup = await screen.findByRole('button', { name: /Blue Group/ });
+    expect(submittedGroup).toBeEnabled();
+    expect(screen.getByText('Peercheck only · Read-only')).toBeInTheDocument();
+    fireEvent.click(submittedGroup);
+
+    await waitFor(() => {
+      expect(mock.joinGroupAtomic).toHaveBeenCalledWith(
+        'class-1',
+        'group-1',
+        'student-1',
+        'Student One'
+      );
+    });
+    expect(await screen.findByText('Student workspace')).toBeInTheDocument();
+    expect(JSON.parse(sessionStorage.getItem('writespace.studentSession') || '{}')).toMatchObject({
+      uid: 'student-1',
+      classId: 'class-1',
+      groupId: 'group-1',
+    });
+  });
+
+  it('keeps the existing capacity limit for a writing group when peercheck is enabled', async () => {
+    mock.getClassByCode.mockResolvedValue({ ...classOne, peercheckEnabled: true });
+    mock.groups = [{
+      ...mock.groups[0],
+      members: [{ uid: 'member-1', name: 'Existing Member' }],
+      status: 'WRITING',
+      locked: false,
+      maxMembers: 1,
+    }];
+
+    renderJoin();
+    await submitClassCode('ABC123');
+
+    expect(await screen.findByRole('button', { name: /Blue Group/ })).toBeDisabled();
+    expect(mock.joinGroupAtomic).not.toHaveBeenCalled();
   });
 
   it('joins a selected group and navigates to its workspace without signing out', async () => {
