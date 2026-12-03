@@ -82,6 +82,8 @@ export function StudentWorkspace() {
   const { cls } = useClass(classId);
   const { groups } = useGroups(classId);
   const { student, loading: studentLoading } = useStudent(classId, user?.uid ?? null);
+  const membershipKey = classId && user?.uid ? `${classId}:${user.uid}` : null;
+  const [studentLoadedForKey, setStudentLoadedForKey] = useState<string | null>(null);
   const currentGroup = groups.find((g) => g.id === groupId);
   const studentSession = user?.uid ? getStudentSession(user.uid) : null;
 
@@ -90,7 +92,19 @@ export function StudentWorkspace() {
   }, [logout]);
 
   useEffect(() => {
-    if (loading || studentLoading || invalidSessionHandling.current) return;
+    if (membershipKey && !studentLoading) {
+      setStudentLoadedForKey(membershipKey);
+    }
+  }, [membershipKey, studentLoading, student]);
+
+  useEffect(() => {
+    if (
+      loading ||
+      studentLoading ||
+      !membershipKey ||
+      studentLoadedForKey !== membershipKey ||
+      invalidSessionHandling.current
+    ) return;
     const validSession = !!(
       user?.isAnonymous &&
       getAuthRole() === 'student' &&
@@ -113,7 +127,7 @@ export function StudentWorkspace() {
         navigate('/join', { replace: true });
       }
     })();
-  }, [classId, groupId, loading, student, studentLoading, studentSession, user?.isAnonymous, navigate]);
+  }, [classId, groupId, loading, membershipKey, student, studentLoading, studentLoadedForKey, studentSession, user?.isAnonymous, navigate]);
 
   const handleLeaveClass = () => {
     if (invalidSessionHandling.current) return;

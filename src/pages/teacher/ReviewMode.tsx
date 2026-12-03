@@ -209,6 +209,11 @@ export function ReviewMode() {
   };
 
   const handleTextSelect = (text: string) => {
+    if (!isEditing) {
+      if (text.trim()) setWsSelectedQuote(text.trim());
+      return;
+    }
+
     setSelectedText(text);
     if (text.trim()) {
       setShowCommentModal(true);
