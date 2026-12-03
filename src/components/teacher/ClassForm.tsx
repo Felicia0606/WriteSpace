@@ -10,6 +10,7 @@ interface ClassFormProps {
     topic: string;
     code: string;
     allowStudentGroupSelection: boolean;
+    writingFormat: 'ESSAY' | 'EMAIL';
   }) => Promise<void>;
 }
 
@@ -18,17 +19,25 @@ export function ClassForm({ open, onClose, onSubmit }: ClassFormProps) {
   const [topic, setTopic] = useState('');
   const [code, setCode] = useState(generateClassCode());
   const [allowGroupSelection, setAllowGroupSelection] = useState(false);
+  const [writingFormat, setWritingFormat] = useState<'ESSAY' | 'EMAIL'>('ESSAY');
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     try {
-      await onSubmit({ title, topic, code, allowStudentGroupSelection: allowGroupSelection });
+      await onSubmit({
+        title,
+        topic,
+        code,
+        allowStudentGroupSelection: allowGroupSelection,
+        writingFormat,
+      });
       setTitle('');
       setTopic('');
       setCode(generateClassCode());
       setAllowGroupSelection(false);
+      setWritingFormat('ESSAY');
       onClose();
     } catch (err) {
       // Error handled by parent
@@ -63,6 +72,20 @@ export function ClassForm({ open, onClose, onSubmit }: ClassFormProps) {
             className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-4 focus:ring-orange-100 focus:border-orange-400 transition bg-white placeholder:text-slate-400 resize-none text-slate-800"
             required
           />
+        </div>
+        <div>
+          <label htmlFor="writing-format" className="block text-sm font-medium text-slate-700 mb-1.5">
+            Writing Format
+          </label>
+          <select
+            id="writing-format"
+            value={writingFormat}
+            onChange={(event) => setWritingFormat(event.target.value === 'EMAIL' ? 'EMAIL' : 'ESSAY')}
+            className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-4 focus:ring-orange-100 focus:border-orange-400 transition bg-white text-slate-800"
+          >
+            <option value="ESSAY">Essay</option>
+            <option value="EMAIL">Email</option>
+          </select>
         </div>
         <div>
           <label className="block text-sm font-medium text-slate-700 mb-1.5">

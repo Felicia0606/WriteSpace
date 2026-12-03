@@ -1,0 +1,22 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isClassTeacher(classId) {
+      return request.auth != null &&
+        firestore.get(/databases/(default)/documents/classes/$(classId)).data.teacherId == request.auth.uid;
+    }
+
+    function isClassStudent(classId) {
+      return request.auth != null &&
+        firestore.exists(/databases/(default)/documents/classes/$(classId)/students/$(request.auth.uid));
+    }
+
+    match /class-prompts/{classId}/assignment {
+      allow read: if isClassTeacher(classId) || isClassStudent(classId);
+      allow create, update: if isClassTeacher(classId) &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow delete: if isClassTeacher(classId);
+    }
+  }
+}

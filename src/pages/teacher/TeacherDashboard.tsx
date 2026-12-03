@@ -56,6 +56,7 @@ export function TeacherDashboard() {
     topic: string;
     code: string;
     allowStudentGroupSelection: boolean;
+    writingFormat: 'ESSAY' | 'EMAIL';
   }) => {
     try {
       const classId = await createClass({

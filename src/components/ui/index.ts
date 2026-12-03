@@ -17,3 +17,4 @@ export { HighlightColorPicker } from './HighlightColorPicker';
 export { VoteButton, VoteCount } from './VoteButton';
 export { WinnerBadge } from './WinnerBadge';
 export { CommentsSidebar } from './CommentsSidebar';
+export { ClassPromptImage } from './ClassPromptImage';

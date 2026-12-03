@@ -10,6 +10,8 @@ export interface Class {
   studentCount: number;
   createdAt: number;
   updatedAt: number;
+  writingFormat?: 'ESSAY' | 'EMAIL';
+  promptImagePath?: string;
   // WriteSpace extensions (additive optional fields)
   peercheckEnabled?: boolean;
   votesPerStudent?: number;
@@ -62,6 +64,7 @@ export interface Document {
   textContent: string;
   htmlContent: string;
   contentSnapshot: string;
+  emailRecipient?: string;
   wordCount: number;
   status: 'WRITING' | 'SUBMITTED' | 'LOCKED' | 'REVIEWING' | 'REVIEWED';
   locked: boolean;
