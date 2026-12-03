@@ -2,6 +2,9 @@
   "firestore": {
     "rules": "firestore.rules"
   },
+  "storage": {
+    "rules": "storage.rules"
+  },
   "rules": {
     ".read": "auth != null",
     ".write": "auth != null",
@@ -31,6 +34,14 @@
           }
         }
       }
+    }
+  },
+  "emulators": {
+    "firestore": {
+      "port": 8080
+    },
+    "storage": {
+      "port": 9199
     }
   }
 }

@@ -431,7 +431,7 @@ export function ReviewMode() {
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 mb-5">
                   <div className="flex items-center gap-3">
                     <h2 className="text-lg font-bold tracking-tight text-slate-900">
-                      Collaborative Essay Content
+                      Collaborative {cls?.writingFormat === 'EMAIL' ? 'Email' : 'Essay'} Content
                     </h2>
                     {isEditing && (
                       <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
@@ -442,6 +442,12 @@ export function ReviewMode() {
                   <WordCounter count={wordCount} />
                 </div>
 
+                {cls?.writingFormat === 'EMAIL' && document?.emailRecipient && (
+                  <p className="mb-2 text-sm text-slate-600">
+                    <span className="font-semibold text-slate-800">To: </span>
+                    {document.emailRecipient}
+                  </p>
+                )}
                 {document?.title && <h2 className="mb-4 text-2xl font-bold text-slate-900">{document.title}</h2>}
 
                 {/* Collaborative Editor (ydoc preserved as null, existing implementation) */}

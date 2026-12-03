@@ -15,7 +15,8 @@ import {
   writeBatch,
   runTransaction,
 } from 'firebase/firestore';
-import { db } from '@/config/firebase';
+import { getBlob, getStorage, ref, uploadBytes } from 'firebase/storage';
+import { app, db, isConfigured } from '@/config/firebase';
 import {
   Class,
   Group,
@@ -75,10 +76,38 @@ function mapGroupDoc(id: string, data: Record<string, unknown>): Group {
 }
 
 // ---- Class Service ----
+const MAX_CLASS_PROMPT_IMAGE_BYTES = 5 * 1024 * 1024;
+const CLASS_PROMPT_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+export async function uploadClassPromptImage(classId: string, file: File): Promise<string> {
+  if (!isConfigured || !app) throw new Error('Firebase is not configured.');
+  if (!CLASS_PROMPT_IMAGE_TYPES.has(file.type)) {
+    throw new Error('Choose a JPG, PNG, or WebP image.');
+  }
+  if (file.size > MAX_CLASS_PROMPT_IMAGE_BYTES) {
+    throw new Error('The prompt image must be 5 MB or smaller.');
+  }
+
+  const imageRef = ref(getStorage(app), `class-prompts/${classId}/assignment`);
+  await uploadBytes(imageRef, file, {
+    contentType: file.type,
+    cacheControl: 'private, max-age=3600',
+  });
+  return imageRef.fullPath;
+}
+
+export async function getClassPromptImageBlob(classId: string, imagePath: string): Promise<Blob> {
+  if (!isConfigured || !app) throw new Error('Firebase is not configured.');
+  const expectedPath = `class-prompts/${classId}/assignment`;
+  if (imagePath !== expectedPath) throw new Error('Invalid class prompt image path.');
+  return getBlob(ref(getStorage(app), imagePath));
+}
+
 export async function createClass(data: {
   code: string;
   title: string;
   topic: string;
+  writingFormat?: 'ESSAY' | 'EMAIL';
   teacherId: string;
   teacherName: string;
   allowStudentGroupSelection: boolean;
@@ -1793,7 +1822,7 @@ export async function setPeercheckEnabled(classId: string, enabled: boolean, tea
 }
 
 /** Atomically save and submit only this group's writing when the class timer expires. */
-export async function submitExpiredGroup(classId: string, groupId: string, draft: Partial<Pick<Document, 'title' | 'textContent' | 'htmlContent' | 'wordCount' | 'updatedBy'>>): Promise<void> {
+export async function submitExpiredGroup(classId: string, groupId: string, draft: Partial<Pick<Document, 'title' | 'emailRecipient' | 'textContent' | 'htmlContent' | 'wordCount' | 'updatedBy'>>): Promise<void> {
   await runTransaction(db, async (tx) => {
     const classRef = doc(db, 'classes', classId);
     const documentRef = doc(db, 'documents', groupId);

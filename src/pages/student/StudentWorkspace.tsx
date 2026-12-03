@@ -8,6 +8,7 @@ import {
   VoteCount,
   WinnerBadge,
   CommentsSidebar,
+  ClassPromptImage,
 } from '@/components/ui';
 import { CollaborativeEditor } from '@/components/editor/CollaborativeEditor';
 import { PeercheckReading, ReviewSelection } from '@/components/ui/PeercheckReading';
@@ -85,6 +86,7 @@ export function StudentWorkspace() {
   const membershipKey = classId && user?.uid ? `${classId}:${user.uid}` : null;
   const [studentLoadedForKey, setStudentLoadedForKey] = useState<string | null>(null);
   const currentGroup = groups.find((g) => g.id === groupId);
+  const isEmailWriting = cls?.writingFormat === 'EMAIL';
   const studentSession = user?.uid ? getStudentSession(user.uid) : null;
 
   useEffect(() => {
@@ -139,6 +141,9 @@ export function StudentWorkspace() {
   const [essayTitle, setEssayTitle] = useState('');
   const titleDirty = useRef(false);
   const pendingTitle = useRef('');
+  const [emailRecipient, setEmailRecipient] = useState('');
+  const emailRecipientDirty = useRef(false);
+  const pendingEmailRecipient = useRef('');
   const latestDraft = useRef<Partial<WritingDoc>>({});
   const autoSubmitting = useRef(false);
   const nextAutoSubmitAttempt = useRef(0);
@@ -242,7 +247,10 @@ export function StudentWorkspace() {
     if (!isTimerExpired || !classId || !groupId || document?.status !== 'WRITING' || autoSubmitting.current || Date.now() < nextAutoSubmitAttempt.current) return;
     autoSubmitting.current = true;
     nextAutoSubmitAttempt.current = Date.now() + 5000;
-    submitExpiredGroup(classId, groupId, { ...latestDraft.current, updatedBy: user?.uid || '' })
+    submitExpiredGroup(classId, groupId, {
+      ...latestDraft.current,
+      updatedBy: user?.uid || '',
+    })
       .then(() => setToast({ message: 'Time is up. Your group writing has been submitted.', type: 'success' }))
       .catch((error) => setToast({ message: error.message || 'Auto-submit failed. Reconnecting to retry...', type: 'error' }))
       .finally(() => { autoSubmitting.current = false; });
@@ -251,6 +259,10 @@ export function StudentWorkspace() {
   useEffect(() => {
     if (!titleDirty.current) setEssayTitle(document?.title || '');
   }, [document?.title]);
+
+  useEffect(() => {
+    if (!emailRecipientDirty.current) setEmailRecipient(document?.emailRecipient || '');
+  }, [document?.emailRecipient]);
 
   const saveTitle = useMemo(() => debounce(async (title: string) => {
     if (!hasTimerStarted || !groupId || !user?.uid) return;
@@ -265,6 +277,23 @@ export function StudentWorkspace() {
       setToast({ message: error instanceof Error ? error.message : 'Could not save title.', type: 'error' });
     }
   }, 450), [groupId, hasTimerStarted, user?.uid]);
+
+  const saveEmailRecipient = useMemo(() => debounce(async (recipient: string) => {
+    if (!groupId || !user?.uid || !canSaveDraft.current) return;
+    try {
+      await updateDocument(groupId, { emailRecipient: recipient, updatedBy: user.uid });
+      if (pendingEmailRecipient.current === recipient) {
+        emailRecipientDirty.current = false;
+        setSaveStatus('saved');
+      }
+    } catch (error) {
+      setSaveStatus('error');
+      setToast({
+        message: error instanceof Error ? error.message : 'Could not save the email recipient.',
+        type: 'error',
+      });
+    }
+  }, 450), [groupId, user?.uid]);
 
   // Peer review & voting derived state
   const isGroupMember = !!user?.uid && !!currentGroup && (
@@ -399,6 +428,7 @@ export function StudentWorkspace() {
     try {
       await updateDocument(groupId, {
         title: essayTitle,
+        ...(isEmailWriting ? { emailRecipient } : {}),
         htmlContent: sanitizeRichHtml(htmlContent),
         textContent: content,
         wordCount,
@@ -416,11 +446,16 @@ export function StudentWorkspace() {
   // Submit flow
   const handleConfirmSubmit = async () => {
     if (!groupId || !hasTimerStarted || document?.status !== 'WRITING' || isTimerExpired) return;
+    if (isEmailWriting && (!emailRecipient.trim() || !essayTitle.trim())) {
+      setToast({ message: 'Enter the email recipient and subject before submitting.', type: 'error' });
+      return;
+    }
     setSubmitLoading(true);
     try {
       // Save current content first if any changes exist
       await updateDocument(groupId, {
         title: essayTitle,
+        ...(isEmailWriting ? { emailRecipient } : {}),
         htmlContent: sanitizeRichHtml(htmlContent),
         textContent: content,
         wordCount,
@@ -429,7 +464,10 @@ export function StudentWorkspace() {
       });
       await submitDocument(groupId);
       setShowSubmitModal(false);
-      setToast({ message: 'Essay submitted successfully to your teacher!', type: 'success' });
+      setToast({
+        message: `${isEmailWriting ? 'Email' : 'Essay'} submitted successfully to your teacher!`,
+        type: 'success',
+      });
     } catch (err: any) {
       setToast({ message: err.message || 'Failed to submit essay', type: 'error' });
     } finally {
@@ -658,7 +696,7 @@ export function StudentWorkspace() {
                   className="text-xs font-extrabold py-2 px-3.5 sm:px-4 shadow-xs flex items-center gap-1.5"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  <span>Submit Essay</span>
+                  <span>Submit {isEmailWriting ? 'Email' : 'Essay'}</span>
                 </Button>
               ) : (
                 <div className="flex items-center gap-1 text-xs font-bold text-slate-400 bg-slate-100 px-3 py-1.5 rounded-xl border border-slate-200">
@@ -673,12 +711,12 @@ export function StudentWorkspace() {
         {/* Main Writing Workspace Container */}
         <main className="mx-auto max-w-4xl px-4 sm:px-6 py-6 sm:py-8 space-y-6">
           {/* Writing Prompt Banner (Collapsible) */}
-          {cls?.topic ? (
+          {cls?.topic || cls?.promptImagePath ? (
             <div className="rounded-3xl border border-orange-200/80 bg-gradient-to-r from-orange-50/80 via-amber-50/50 to-orange-50/80 p-5 sm:p-6 shadow-2xs transition">
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-orange-700">
                   <Sparkles className="h-4 w-4 text-orange-600" />
-                  <span>Writing Assignment Topic</span>
+                  <span>{isEmailWriting ? 'Email Assignment' : 'Writing Assignment Topic'}</span>
                 </div>
 
                 <button
@@ -692,9 +730,20 @@ export function StudentWorkspace() {
               </div>
 
               {isPromptExpanded && (
-                <p className="mt-3 text-sm sm:text-base font-medium leading-relaxed text-slate-800">
-                  {cls.topic}
-                </p>
+                <div className="mt-3 space-y-4">
+                  {cls.topic && (
+                    <p className="text-sm sm:text-base font-medium leading-relaxed text-slate-800">
+                      {cls.topic}
+                    </p>
+                  )}
+                  {cls.promptImagePath && classId && (
+                    <ClassPromptImage
+                      classId={classId}
+                      imagePath={cls.promptImagePath}
+                      alt={`${cls.title} assignment prompt`}
+                    />
+                  )}
+                </div>
               )}
             </div>
           ) : (
@@ -718,7 +767,7 @@ export function StudentWorkspace() {
                 </p>
                 <p className="text-amber-700/90 text-xs mt-0.5">
                   {!hasTimerStarted && document.status === 'WRITING'
-                    ? 'You can enter a title and start writing after the timer begins.'
+                    ? `You can enter a ${isEmailWriting ? 'subject' : 'title'} and start writing after the timer begins.`
                     : 'Editing is currently disabled. You can still read the document and review annotations.'}
                 </p>
               </div>
@@ -731,16 +780,49 @@ export function StudentWorkspace() {
               {/* Top Editor Bar: Title + Word Counter */}
               <div className="flex items-center justify-between pb-4 border-b border-slate-100">
                 <h2 className="text-base sm:text-lg font-black tracking-tight text-slate-900">
-                  Group Essay Draft
+                  Group {isEmailWriting ? 'Email' : 'Essay'} Draft
                 </h2>
                 <WordCounter count={wordCount} />
               </div>
 
+              {isEmailWriting && (
+                <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                  <div className="flex items-center gap-3 border-b border-slate-200 pb-3 text-sm">
+                    <span className="w-12 shrink-0 text-slate-500">From</span>
+                    <span className="font-medium text-slate-800">{userName}</span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <label htmlFor="email-recipient" className="w-12 shrink-0 text-sm font-medium text-slate-500">To</label>
+                    <input
+                      id="email-recipient"
+                      type="text"
+                      maxLength={254}
+                      value={emailRecipient}
+                      disabled={!isEditable}
+                      placeholder="Recipient name or email address"
+                      className="ws-field bg-white disabled:bg-slate-100"
+                      onChange={(event) => {
+                        const recipient = event.target.value;
+                        emailRecipientDirty.current = true;
+                        pendingEmailRecipient.current = recipient;
+                        setEmailRecipient(recipient);
+                        latestDraft.current = { ...latestDraft.current, emailRecipient: recipient };
+                        setSaveStatus('saving');
+                        saveEmailRecipient(recipient);
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
               <div>
-                <label htmlFor="essay-title" className="block text-sm font-bold text-slate-700 mb-2">Essay title</label>
-                <input id="essay-title" type="text" maxLength={200} value={essayTitle}
-                  disabled={!isJoinedGroupMember || !hasTimerStarted} placeholder="Enter your essay title..."
-                  className="ws-field text-lg font-semibold disabled:bg-slate-50"
+                <label htmlFor="writing-title" className="block text-sm font-bold text-slate-700 mb-2">
+                  {isEmailWriting ? 'Subject' : 'Essay title'}
+                </label>
+                <input id="writing-title" type="text" maxLength={200} value={essayTitle}
+                  disabled={!isEditable}
+                  placeholder={isEmailWriting ? 'Enter the email subject...' : 'Enter your essay title...'}
+                  className={`ws-field disabled:bg-slate-50 ${isEmailWriting ? 'text-base font-medium' : 'text-lg font-semibold'}`}
                   onChange={(event) => {
                     const title = event.target.value;
                     titleDirty.current = true;
@@ -952,7 +1034,7 @@ export function StudentWorkspace() {
       <Modal
         open={showSubmitModal}
         onClose={() => !submitLoading && setShowSubmitModal(false)}
-        title="Submit Group Essay"
+        title={`Submit Group ${isEmailWriting ? 'Email' : 'Essay'}`}
         size="md"
       >
         <div className="space-y-4">
@@ -961,7 +1043,7 @@ export function StudentWorkspace() {
             <div className="text-sm">
               <p className="font-bold">Are you ready to submit your work?</p>
               <p className="text-xs text-green-800/90 mt-1 leading-relaxed">
-                Submitting will send your essay to your teacher for review and lock editing for all
+                Submitting will send your {isEmailWriting ? 'email' : 'essay'} to your teacher for review and lock editing for all
                 group members.
               </p>
             </div>
