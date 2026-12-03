@@ -9,6 +9,7 @@ import { ClassForm } from '@/components/teacher/ClassForm';
 import { subscribeToClasses, createClass, deleteClass, getStudentCount } from '@/services';
 import { Class } from '@/types';
 import { BRANDING } from '@/config/branding';
+import { clearTeacherSession } from '@/utils/studentSession';
 import {
   Plus,
   BookOpen,
@@ -102,6 +103,7 @@ export function TeacherDashboard() {
 
   const handleLogout = async () => {
     try {
+      clearTeacherSession();
       await logout();
       navigate('/');
     } catch (err: any) {

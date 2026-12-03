@@ -5,6 +5,7 @@ import { AuthShell } from '@/components/ui';
 import { useAuth } from '@/hooks/useAuth';
 import { User, Eye, EyeOff } from 'lucide-react';
 import { normalizeName } from '@/utils';
+import { clearStudentSession, startTeacherSession } from '@/utils/studentSession';
 
 export function TeacherLogin() {
   const [email, setEmail] = useState('');
@@ -17,14 +18,22 @@ export function TeacherLogin() {
   const [guestLoading, setGuestLoading] = useState(false);
   const [showEmailForm, setShowEmailForm] = useState(false);
 
-  const { user, loading: authLoading, loginTeacher, loginTeacherGuest, loginGoogle } = useAuth();
+  const {
+    user,
+    loading: authLoading,
+    loginTeacher,
+    loginTeacherGuest,
+    loginGoogle,
+    logout,
+  } = useAuth();
   const navigate = useNavigate();
 
   const handleGoogleLogin = async () => {
     setError('');
     setGoogleLoading(true);
     try {
-      await loginGoogle();
+      const credential = await loginGoogle();
+      startTeacherSession(credential.user.uid);
       navigate('/teacher/dashboard');
     } catch (err: any) {
       setError(err.message || 'Google login failed');
@@ -43,12 +52,17 @@ export function TeacherLogin() {
     setGuestLoading(true);
     try {
       const name = guestName.trim();
-      const currentName = user?.displayName || localStorage.getItem('studentName') || localStorage.getItem('teacherName') || '';
-      if (user?.isAnonymous && normalizeName(currentName) === normalizeName(name)) {
-        localStorage.setItem('teacherName', name);
-      } else {
-        await loginTeacherGuest(name);
+      const currentTeacherUid = localStorage.getItem('teacherAuthUid');
+      const isExistingTeacherAccount = user?.isAnonymous && (
+        currentTeacherUid === user.uid ||
+        (!!user.displayName && normalizeName(user.displayName) === normalizeName(name))
+      );
+      if (user && !isExistingTeacherAccount) {
+        await logout();
       }
+      const credential = await loginTeacherGuest(name);
+      clearStudentSession();
+      startTeacherSession(credential.user.uid, name);
       navigate('/teacher/dashboard');
     } catch (err: any) {
       setError(err.message || 'Guest login failed');
@@ -62,7 +76,8 @@ export function TeacherLogin() {
     setError('');
     setLoading(true);
     try {
-      await loginTeacher(email, password);
+      const credential = await loginTeacher(email, password);
+      startTeacherSession(credential.user.uid);
       navigate('/teacher/dashboard');
     } catch (err: any) {
       setError(err.message || 'Login failed. Please check your email and password.');

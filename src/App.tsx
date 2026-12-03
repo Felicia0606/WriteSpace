@@ -1,5 +1,5 @@
 import React from 'react';
-import { HashRouter as Router, Routes, Route, useNavigate } from 'react-router-dom';
+import { HashRouter as Router, Routes, Route, useNavigate, Navigate, useParams } from 'react-router-dom';
 import { GraduationCap, Users, Sparkles, Check, Layers, MessageSquare, ShieldCheck } from 'lucide-react';
 import { TeacherLogin } from '@/pages/auth/TeacherLogin';
 import { TeacherRegister } from '@/pages/auth/TeacherRegister';
@@ -12,6 +12,8 @@ import { StudentWorkspace } from '@/pages/student/StudentWorkspace';
 import { NotFound } from '@/pages/NotFound';
 import { Logo, HeroIllustration, RoleCard } from '@/components/ui';
 import { BRANDING } from '@/config/branding';
+import { useAuth } from '@/hooks/useAuth';
+import { getAuthRole, getStudentSession } from '@/utils/studentSession';
 
 export const HomePage: React.FC = () => {
   const navigate = useNavigate();
@@ -140,13 +142,38 @@ export const HomePage: React.FC = () => {
   );
 };
 
+const StudentWorkspaceRoute: React.FC = () => {
+  const { groupId } = useParams<{ groupId: string }>();
+  const { user, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#fbfaf7] flex items-center justify-center">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-green-600 border-t-transparent" />
+      </div>
+    );
+  }
+
+  const session = user?.isAnonymous ? getStudentSession(user.uid) : null;
+  if (
+    !user?.isAnonymous ||
+    getAuthRole() !== 'student' ||
+    !session ||
+    session.groupId !== groupId
+  ) {
+    return <Navigate to="/join" replace />;
+  }
+
+  return <StudentWorkspace />;
+};
+
 export const App: React.FC = () => {
   return (
     <Router>
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/join" element={<StudentJoin />} />
-        <Route path="/student/workspace/:groupId" element={<StudentWorkspace />} />
+        <Route path="/student/workspace/:groupId" element={<StudentWorkspaceRoute />} />
         <Route path="/teacher/login" element={<TeacherLogin />} />
         <Route path="/teacher/register" element={<TeacherRegister />} />
         <Route path="/teacher/dashboard" element={<TeacherDashboard />} />

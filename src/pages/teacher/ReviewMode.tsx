@@ -29,6 +29,7 @@ import {
 } from '@/services';
 import { WritingComment, HighlightColor } from '@/types';
 import { BRANDING } from '@/config/branding';
+import { clearTeacherSession } from '@/utils/studentSession';
 import { debounce, sanitizeRichHtml } from '@/utils';
 import {
   ArrowLeft,
@@ -278,6 +279,7 @@ export function ReviewMode() {
 
   const handleLogout = async () => {
     try {
+      clearTeacherSession();
       await logout();
       navigate('/');
     } catch (err) {

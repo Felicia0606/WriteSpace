@@ -4,6 +4,7 @@ import { Button, Input } from '@/components/common';
 import { AuthShell } from '@/components/ui';
 import { useAuth } from '@/hooks/useAuth';
 import { Eye, EyeOff } from 'lucide-react';
+import { startTeacherSession } from '@/utils/studentSession';
 
 export function TeacherRegister() {
   const [email, setEmail] = useState('');
@@ -28,11 +29,8 @@ export function TeacherRegister() {
     setError('');
     setLoading(true);
     try {
-      await registerTeacher(email, password);
-      // Store name in localStorage so it persists for display if needed
-      if (name.trim()) {
-        localStorage.setItem('teacherName', name.trim());
-      }
+      const credential = await registerTeacher(email, password);
+      startTeacherSession(credential.user.uid, name.trim());
       navigate('/teacher/dashboard');
     } catch (err: any) {
       setError(err.message || 'Registration failed');

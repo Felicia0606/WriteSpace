@@ -1,13 +1,14 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({
-  user: null as { isAnonymous: boolean; displayName: string | null } | null,
+  user: null as { uid: string; isAnonymous: boolean; displayName: string | null } | null,
   loginTeacherGuest: vi.fn(),
   loginTeacher: vi.fn(),
   loginGoogle: vi.fn(),
+  logout: vi.fn(),
 }));
 
 vi.mock('@/hooks/useAuth', () => ({
@@ -17,6 +18,7 @@ vi.mock('@/hooks/useAuth', () => ({
     loginTeacherGuest: mock.loginTeacherGuest,
     loginTeacher: mock.loginTeacher,
     loginGoogle: mock.loginGoogle,
+    logout: mock.logout,
   }),
 }));
 
@@ -26,8 +28,12 @@ describe('Teacher name login', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
     mock.user = null;
-    mock.loginTeacherGuest.mockResolvedValue(undefined);
+    mock.loginTeacherGuest.mockResolvedValue({ user: { uid: 'teacher-guest' } });
+    mock.loginTeacher.mockResolvedValue({ user: { uid: 'email-teacher', isAnonymous: false } });
+    mock.loginGoogle.mockResolvedValue({ user: { uid: 'google-teacher', isAnonymous: false } });
+    mock.logout.mockResolvedValue(undefined);
   });
 
   const renderLogin = () =>
@@ -44,8 +50,8 @@ describe('Teacher name login', () => {
       )
     );
 
-  it('reuses the current anonymous account when the student name matches', async () => {
-    mock.user = { isAnonymous: true, displayName: null };
+  it('does not reuse a student anonymous account when the names match', async () => {
+    mock.user = { uid: 'student-uid', isAnonymous: true, displayName: null };
     localStorage.setItem('studentName', 'Student One');
     renderLogin();
 
@@ -55,19 +61,50 @@ describe('Teacher name login', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Name' }));
 
     await screen.findByText('Teacher dashboard');
-    expect(mock.loginTeacherGuest).not.toHaveBeenCalled();
-    expect(localStorage.getItem('teacherName')).toBe('student   one');
+    expect(mock.logout).toHaveBeenCalledOnce();
+    expect(mock.loginTeacherGuest).toHaveBeenCalledWith('student   one');
+    expect(localStorage.getItem('studentName')).toBeNull();
+    expect(localStorage.getItem('teacherAuthUid')).toBe('teacher-guest');
   });
 
-  it('creates a guest account when there is no matching anonymous account', async () => {
-    mock.user = { isAnonymous: true, displayName: 'Student One' };
+  it('reuses the current anonymous account only when it is marked as a teacher account', async () => {
+    mock.user = { uid: 'teacher-uid', isAnonymous: true, displayName: 'Teacher One' };
+    localStorage.setItem('teacherAuthUid', 'teacher-uid');
     renderLogin();
 
     fireEvent.change(screen.getByPlaceholderText('Enter your name (e.g. Teacher Sarah)'), {
-      target: { value: 'Teacher Two' },
+      target: { value: 'Teacher One' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Name' }));
 
-    await waitFor(() => expect(mock.loginTeacherGuest).toHaveBeenCalledWith('Teacher Two'));
+    await screen.findByText('Teacher dashboard');
+    expect(mock.logout).not.toHaveBeenCalled();
+    expect(mock.loginTeacherGuest).toHaveBeenCalledWith('Teacher One');
+    expect(sessionStorage.getItem('writespace.authRole')).toBe('teacher');
+  });
+
+  it('preserves Google teacher authentication and routes to the teacher dashboard', async () => {
+    renderLogin();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' }));
+
+    await screen.findByText('Teacher dashboard');
+    expect(mock.loginGoogle).toHaveBeenCalledOnce();
+    expect(sessionStorage.getItem('writespace.authRole')).toBe('teacher');
+  });
+
+  it('preserves email teacher authentication and routes to the teacher dashboard', async () => {
+    renderLogin();
+    fireEvent.click(screen.getByRole('button', { name: 'Or continue with email' }));
+    fireEvent.change(screen.getByPlaceholderText('teacher@school.edu'), {
+      target: { value: 'teacher@example.test' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('••••••••'), {
+      target: { value: 'secret-password' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In with Email' }));
+
+    await screen.findByText('Teacher dashboard');
+    expect(mock.loginTeacher).toHaveBeenCalledWith('teacher@example.test', 'secret-password');
+    expect(sessionStorage.getItem('writespace.authRole')).toBe('teacher');
   });
 });
