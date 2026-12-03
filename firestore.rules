@@ -110,13 +110,28 @@ service cloud.firestore {
       return isAtomicMemberAppend(classId, groupId) &&
         get(/databases/$(database)/documents/classes/$(classId)).data.get('peercheckEnabled', false) == true &&
         resource.data.status in ['SUBMITTED', 'REVIEWING', 'REVIEWED'] &&
-        resource.data.locked == true &&
         request.resource.data.classId == resource.data.classId &&
         request.resource.data.status == resource.data.status &&
-        request.resource.data.locked == true &&
         request.resource.data.get('maxMembers', 4) == resource.data.get('maxMembers', 4) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'members', 'memberIds', 'updatedAt'
+        ]);
+    }
+
+    function isManualGroupSubmission(classId, groupId) {
+      let documentPath = /databases/$(database)/documents/documents/$(groupId);
+      return isCurrentMember(classId, groupId) &&
+        resource.data.status == 'WRITING' &&
+        resource.data.locked == false &&
+        request.resource.data.status == 'SUBMITTED' &&
+        request.resource.data.locked == false &&
+        request.resource.data.classId == resource.data.classId &&
+        exists(documentPath) &&
+        get(documentPath).data.classId == classId &&
+        get(documentPath).data.status == 'SUBMITTED' &&
+        get(documentPath).data.locked == false &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'locked', 'submittedAt', 'updatedAt'
         ]);
     }
 
@@ -219,7 +234,8 @@ service cloud.firestore {
         ]) && getAfter(/databases/$(database)/documents/documents/$(groupId)).data.status == 'SUBMITTED';
       allow update: if isClassTeacher(classId) || (
         isPeercheckMemberJoin(classId, groupId) ||
-        isWritingMemberJoin(classId, groupId)
+        isWritingMemberJoin(classId, groupId) ||
+        isManualGroupSubmission(classId, groupId)
       );
     }
 
@@ -281,10 +297,21 @@ service cloud.firestore {
         request.resource.data.title is string && request.resource.data.title.size() <= 200 &&
         request.resource.data.updatedBy == request.auth.uid;
 
+      allow update: if isCurrentMember(resource.data.classId, groupId) &&
+        resource.data.status == 'WRITING' &&
+        resource.data.locked == false &&
+        request.resource.data.status == 'SUBMITTED' &&
+        request.resource.data.locked == false &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'locked', 'version', 'updatedAt'
+        ]);
+
       // Writes allowed only if teacher OR (student in group AND document NOT locked)
       allow write: if isClassTeacher(resource.data.classId) ||
         (isStudentInGroup(resource.data.classId, groupId) &&
+         resource.data.status == 'WRITING' &&
          resource.data.locked == false &&
+         request.resource.data.status == 'WRITING' &&
          request.resource.data.locked == false);
     }
 

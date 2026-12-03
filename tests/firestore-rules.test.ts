@@ -311,7 +311,7 @@ describeRules('Firestore Peer Review Rules', () => {
         members: [{ uid: 'original-member', name: 'Original Member', joinedAt: 1 }],
         memberIds: ['original-member'],
         status: 'SUBMITTED',
-        locked: true,
+        locked: false,
       });
       await setDoc(doc(db, 'classes/class-1/students/peercheck-joiner'), {
         uid: 'peercheck-joiner',
@@ -327,7 +327,7 @@ describeRules('Firestore Peer Review Rules', () => {
         htmlContent: '<p>Original text</p>',
         wordCount: 2,
         status: 'SUBMITTED',
-        locked: true,
+        locked: false,
         updatedBy: 'original-member',
         updatedAt: new Date(1),
         version: 1,
@@ -364,6 +364,56 @@ describeRules('Firestore Peer Review Rules', () => {
     await assertFails(updateDoc(doc(db, 'classes/class-1/groups/peercheck-only-group'), {
       status: 'WRITING',
       locked: false,
+    }));
+  });
+
+  test('manual submission remains valid and blocks edits afterward', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, 'classes/class-manual-submit'), {
+        id: 'class-manual-submit',
+        teacherId: 'teacher-1',
+        peercheckEnabled: true,
+      });
+      await setDoc(doc(db, 'classes/class-manual-submit/groups/manual-group'), {
+        classId: 'class-manual-submit',
+        members: [{ uid: 'manual-student', name: 'Manual Student', joinedAt: 1 }],
+        memberIds: ['manual-student'],
+        status: 'WRITING',
+        locked: false,
+      });
+      await setDoc(doc(db, 'classes/class-manual-submit/students/manual-student'), {
+        uid: 'manual-student',
+        classId: 'class-manual-submit',
+        groupId: 'manual-group',
+        name: 'Manual Student',
+      });
+      await setDoc(doc(db, 'documents/manual-group'), {
+        classId: 'class-manual-submit',
+        groupId: 'manual-group',
+        textContent: 'Draft',
+        status: 'WRITING',
+        locked: false,
+        version: 1,
+      });
+    });
+
+    const db = env.authenticatedContext('manual-student').firestore();
+    await assertSucceeds(updateDoc(doc(db, 'documents/manual-group'), {
+      status: 'SUBMITTED',
+      locked: false,
+      version: 2,
+      updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(doc(db, 'classes/class-manual-submit/groups/manual-group'), {
+      status: 'SUBMITTED',
+      locked: false,
+      submittedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }));
+    await assertFails(updateDoc(doc(db, 'documents/manual-group'), {
+      textContent: 'Changed after submission',
+      updatedAt: serverTimestamp(),
     }));
   });
 

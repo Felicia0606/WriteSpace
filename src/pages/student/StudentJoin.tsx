@@ -373,7 +373,6 @@ export function StudentJoin() {
                 groups.map((group) => {
                   const isSelected = joiningGroup === group.id;
                   const canJoinForPeercheck = peercheckEnabled &&
-                    group.locked &&
                     ['SUBMITTED', 'REVIEWING', 'REVIEWED'].includes(group.status);
                   const isUnavailable = !canJoinForPeercheck && (
                     group.status !== 'WRITING' ||
