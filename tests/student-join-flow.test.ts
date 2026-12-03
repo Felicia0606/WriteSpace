@@ -183,6 +183,30 @@ describe('student class joining and session restoration', () => {
     expect(mock.logout).not.toHaveBeenCalled();
   });
 
+  it('joins a selected group and navigates to its workspace without signing out', async () => {
+    renderJoin();
+    await submitClassCode('ABC123');
+    await screen.findByText(/You are in Class One/);
+
+    fireEvent.click(screen.getByRole('button', { name: /Blue Group/ }));
+
+    await waitFor(() => {
+      expect(mock.joinGroupAtomic).toHaveBeenCalledWith(
+        'class-1',
+        'group-1',
+        'student-1',
+        'Student One'
+      );
+    });
+    expect(await screen.findByText('Student workspace')).toBeInTheDocument();
+    expect(mock.logout).not.toHaveBeenCalled();
+    expect(JSON.parse(sessionStorage.getItem('writespace.studentSession') || '{}')).toMatchObject({
+      uid: 'student-1',
+      classId: 'class-1',
+      groupId: 'group-1',
+    });
+  });
+
   it('logs out the Firebase student account and clears local class information', async () => {
     mock.user = { uid: 'student-uid', isAnonymous: true, displayName: null };
     localStorage.setItem('studentClassId', 'class-1');
