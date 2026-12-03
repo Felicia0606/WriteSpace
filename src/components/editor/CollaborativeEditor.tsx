@@ -59,7 +59,7 @@ export function CollaborativeEditor({
       onHtmlChange?.(editor.getHTML());
     },
     onSelectionUpdate: ({ editor }) => {
-      if (!editable || !onSelectText) return;
+      if (!onSelectText) return;
       const { from, to } = editor.state.selection;
       if (from !== to) {
         const text = editor.state.doc.textBetween(from, to, ' ');
