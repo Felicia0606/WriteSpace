@@ -590,7 +590,6 @@ export async function joinGroupAtomic(
     const isWritingJoin = group.status === 'WRITING' && !group.locked;
     const isPeercheckJoin =
       cls.peercheckEnabled === true &&
-      group.locked &&
       ['SUBMITTED', 'REVIEWING', 'REVIEWED'].includes(group.status);
     if (!isWritingJoin && !isPeercheckJoin) {
       throw new Error('This group has already submitted its writing.');

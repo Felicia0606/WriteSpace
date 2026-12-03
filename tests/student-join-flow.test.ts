@@ -224,7 +224,7 @@ describe('student class joining and session restoration', () => {
         { uid: 'old-4', name: 'Student Four' },
       ],
       status: 'SUBMITTED',
-      locked: true,
+      locked: false,
       maxMembers: 4,
     }];
 
