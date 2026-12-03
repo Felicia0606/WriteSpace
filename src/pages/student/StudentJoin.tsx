@@ -6,7 +6,6 @@ import { useAuth } from '@/hooks/useAuth';
 import { useGroups } from '@/hooks/useGroup';
 import { getClassByCode, getClassById, getStudentByUid, joinGroupAtomic, registerStudent } from '@/services';
 import { Group } from '@/types';
-import { normalizeName } from '@/utils';
 import { Users, ArrowRight, CheckCircle2 } from 'lucide-react';
 import {
   clearStudentSession,
@@ -179,20 +178,6 @@ export function StudentJoin() {
       }
 
       if (!studentUser) throw new Error('Authentication failed');
-
-      const existingStudent = await getStudentByUid(cls.id, studentUser.uid);
-      if (
-        existingStudent &&
-        normalizeName(existingStudent.name || '') !== normalizeName(studentName)
-      ) {
-        if (createdAnonymousUser) {
-          await logout();
-          createdAnonymousUser = false;
-        }
-        setError('This student account is registered under a different name. Enter the same name or contact your teacher for help.');
-        return;
-      }
-
       clearStudentSession();
 
       await registerStudent({
@@ -349,7 +334,7 @@ export function StudentJoin() {
               disabled={loading || authLoading}
             />
             <p className="-mt-2 text-xs text-slate-400">
-              Returning students can use the same name and browser account to reopen their group, even after submission.
+              Returning students can use the same browser account and class code to reopen their group, even after submission. You can update your name.
             </p>
 
             <Button
