@@ -1592,6 +1592,7 @@ export async function castVoteAtomic(params: {
         classId,
         count: currentCount + 1,
         updatedAt: serverTimestamp(),
+        lastVotedGroupId: groupId,
       },
       { merge: true }
     );

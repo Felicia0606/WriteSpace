@@ -1,0 +1,88 @@
+name: Deploy Firestore Rules
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify Firestore rules in the emulator
+        run: npm run test:firestore-rules
+
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: firestore-rules-production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Validate deployment configuration
+        env:
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          FIREBASE_RULES_DEPLOY_SERVICE_ACCOUNT: ${{ vars.FIREBASE_RULES_DEPLOY_SERVICE_ACCOUNT }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { existsSync, readFileSync } from 'node:fs';
+
+          const projectId = process.env.FIREBASE_PROJECT_ID ?? '';
+          const provider = process.env.GCP_WORKLOAD_IDENTITY_PROVIDER ?? '';
+          const serviceAccount = process.env.FIREBASE_RULES_DEPLOY_SERVICE_ACCOUNT ?? '';
+          const firebaseConfig = JSON.parse(readFileSync('firebase.json', 'utf8'));
+
+          if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(projectId)) {
+            throw new Error('FIREBASE_PROJECT_ID is missing or invalid.');
+          }
+          if (!/^projects\/[0-9]+\/locations\/global\/workloadIdentityPools\/[A-Za-z0-9_-]+\/providers\/[A-Za-z0-9_-]+$/.test(provider)) {
+            throw new Error('GCP_WORKLOAD_IDENTITY_PROVIDER is missing or invalid.');
+          }
+          if (!/^[a-z][a-z0-9-]*@[a-z0-9-]+\.iam\.gserviceaccount\.com$/.test(serviceAccount)) {
+            throw new Error('FIREBASE_RULES_DEPLOY_SERVICE_ACCOUNT is missing or invalid.');
+          }
+          if (firebaseConfig.firestore?.rules !== 'firestore.rules' || !existsSync('firestore.rules')) {
+            throw new Error('firebase.json must configure the existing firestore.rules file.');
+          }
+          if (typeof firebaseConfig.rules?.['.write'] !== 'string') {
+            throw new Error('The existing Realtime Database rules configuration is missing.');
+          }
+          NODE
+
+      - name: Authenticate with Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.FIREBASE_RULES_DEPLOY_SERVICE_ACCOUNT }}
+          project_id: ${{ vars.FIREBASE_PROJECT_ID }}
+
+      - name: Deploy Firestore rules only
+        env:
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+        run: npx --yes firebase-tools@13.35.1 deploy --only firestore:rules --project "$FIREBASE_PROJECT_ID" --non-interactive

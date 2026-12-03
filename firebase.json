@@ -1,4 +1,7 @@
 {
+  "firestore": {
+    "rules": "firestore.rules"
+  },
   "rules": {
     ".read": "auth != null",
     ".write": "auth != null",
