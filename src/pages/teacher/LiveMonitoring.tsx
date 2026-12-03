@@ -8,6 +8,7 @@ import { useDocument } from '@/hooks/useDocument';
 import { useGroupPresence } from '@/hooks/usePresence';
 import { Group, PresenceEntry } from '@/types';
 import { BRANDING } from '@/config/branding';
+import { clearTeacherSession } from '@/utils/studentSession';
 import {
   ArrowLeft,
   FileEdit,
@@ -28,6 +29,7 @@ export function LiveMonitoring() {
 
   const handleLogout = async () => {
     try {
+      clearTeacherSession();
       await logout();
       navigate('/');
     } catch (err: any) {

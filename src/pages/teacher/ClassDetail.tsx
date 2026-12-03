@@ -23,6 +23,7 @@ import {
 } from '@/services';
 import { Vote } from '@/types';
 import { BRANDING } from '@/config/branding';
+import { clearTeacherSession } from '@/utils/studentSession';
 import { calculateWinners, clampVotesPerStudent, clampMaxMembers } from '@/utils';
 import {
   Users,
@@ -325,6 +326,7 @@ export function ClassDetail() {
 
   const handleLogout = async () => {
     try {
+      clearTeacherSession();
       await logout();
       navigate('/');
     } catch (err: any) {

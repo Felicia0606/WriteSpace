@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Button, Input, StatusBadge, Toast } from '@/components/common';
 import { AuthShell } from '@/components/ui';
 import { useAuth } from '@/hooks/useAuth';
@@ -7,10 +7,19 @@ import { useGroups } from '@/hooks/useGroup';
 import { getClassByCode, getClassById, getStudentByUid, joinGroupAtomic, registerStudent } from '@/services';
 import { Group } from '@/types';
 import { Users, ArrowRight, CheckCircle2 } from 'lucide-react';
+import {
+  clearStudentSession,
+  clearTeacherSession,
+  endStudentSession,
+  getAuthRole,
+  getStudentSession,
+  setStudentSessionGroup,
+  startStudentSession,
+} from '@/utils/studentSession';
 
 export function StudentJoin() {
   const [classCode, setClassCode] = useState('');
-  const [name, setName] = useState(() => localStorage.getItem('studentName') || '');
+  const [name, setName] = useState('');
   const [step, setStep] = useState(1);
   const [classId, setClassId] = useState<string | null>(null);
   const [classNameTitle, setClassNameTitle] = useState('');
@@ -20,55 +29,94 @@ export function StudentJoin() {
   const [joiningGroup, setJoiningGroup] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
-  const { loginStudent, user, loading: authLoading } = useAuth();
-  const location = useLocation();
+  const { loginStudent, logout, user, loading: authLoading } = useAuth();
+  const logoutRef = useRef(logout);
   const navigate = useNavigate();
   const { groups } = useGroups(classId);
-  const skipResume = (location.state as { skipStudentResume?: boolean } | null)?.skipStudentResume === true;
 
   useEffect(() => {
-    if (authLoading || !user?.isAnonymous || skipResume) return;
-    const savedClassId = localStorage.getItem('studentClassId');
-    if (!savedClassId) return;
+    logoutRef.current = logout;
+  }, [logout]);
+
+  useEffect(() => {
+    if (authLoading) return;
+    if (!user?.isAnonymous || getAuthRole() !== 'student') {
+      const hadStudentRole = getAuthRole() === 'student';
+      clearStudentSession();
+      if (hadStudentRole) {
+        void logoutRef.current().catch((err: unknown) => {
+          setError(err instanceof Error ? `Could not end the expired session: ${err.message}` : 'Could not end the expired session.');
+        });
+      }
+      return;
+    }
+
+    const activeSession = getStudentSession(user.uid);
+    if (!activeSession) {
+      clearStudentSession();
+      void logoutRef.current().catch((err: unknown) => {
+        setError(err instanceof Error ? `Could not end the expired session: ${err.message}` : 'Could not end the expired session.');
+      });
+      return;
+    }
 
     let active = true;
     setResumeLoading(true);
     Promise.all([
-      getClassById(savedClassId),
-      getStudentByUid(savedClassId, user.uid),
+      getClassById(activeSession.classId),
+      getStudentByUid(activeSession.classId, user.uid),
     ])
       .then(async ([savedClass, savedStudent]) => {
         if (!active) return;
         if (!savedClass) {
-          localStorage.removeItem('studentClassId');
-          localStorage.removeItem('studentName');
+          clearStudentSession();
+          await logoutRef.current();
           setError('Your saved class is no longer available. Enter the class code to join another class.');
           return;
         }
 
-        const savedName = savedStudent?.name || localStorage.getItem('studentName') || user.displayName || '';
         if (!savedStudent) {
-          localStorage.removeItem('studentClassId');
-          localStorage.removeItem('studentName');
+          clearStudentSession();
+          await logoutRef.current();
           setError('Your saved class membership was not found. Enter the class code to join again.');
           return;
         }
+        if (activeSession.groupId && savedStudent.groupId !== activeSession.groupId) {
+          clearStudentSession();
+          await logoutRef.current();
+          setError('Your saved group session is no longer valid. Enter the class code to join again.');
+          return;
+        }
+
+        const savedName = savedStudent.name || '';
         if (!savedName) {
+          clearStudentSession();
+          await logoutRef.current();
           setError('Please enter your name to restore your class.');
           return;
         }
         if (!active) return;
-        localStorage.setItem('studentName', savedName);
+        startStudentSession(user.uid, savedClass.id, savedName, savedStudent.groupId || null);
         setName(savedName);
         setClassId(savedClass.id);
         setClassNameTitle(savedClass.title || 'Writing Classroom');
-        if (savedStudent?.groupId) {
+        if (savedStudent.groupId) {
           navigate(`/student/workspace/${savedStudent.groupId}`, { replace: true });
         } else {
           setStep(2);
         }
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
+        if (!active) return;
+        clearStudentSession();
+        try {
+          await logoutRef.current();
+        } catch (logoutError) {
+          if (active) {
+            setError(logoutError instanceof Error ? `Could not end the expired session: ${logoutError.message}` : 'Could not end the expired session.');
+          }
+          return;
+        }
         if (active) {
           setError(err instanceof Error ? `Could not restore your saved class: ${err.message}` : 'Could not restore your saved class.');
         }
@@ -80,41 +128,73 @@ export function StudentJoin() {
     return () => {
       active = false;
     };
-  }, [authLoading, user, skipResume, navigate]);
+  }, [authLoading, user, navigate]);
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!classCode.trim()) {
-      setError('Please enter your 6-character class code');
+    const normalizedCode = classCode.trim().toUpperCase();
+    const studentName = name.trim();
+    if (!/^[A-Z0-9]{6}$/.test(normalizedCode)) {
+      setError('Please enter a valid 6-character class code');
       return;
     }
-    if (!name.trim()) {
-      setError('Please enter your name');
+    if (studentName.length < 2) {
+      setError('Please enter your name (at least 2 characters)');
       return;
     }
 
     setError('');
     setLoading(true);
+    let createdAnonymousUser = false;
     try {
-      const studentUser = user?.isAnonymous ? user : (await loginStudent()).user;
-      if (!studentUser) throw new Error('Authentication failed');
+      let studentUser = user;
+      if (!user) {
+        studentUser = (await loginStudent()).user;
+        createdAnonymousUser = true;
+      }
 
-      const cls = await getClassByCode(classCode.trim().toUpperCase());
-      if (!cls) {
-        setError('Class not found. Please verify the code with your teacher.');
+      const cls = await getClassByCode(normalizedCode);
+      if (!cls || cls.status !== 'ACTIVE') {
+        if (createdAnonymousUser) {
+          await logout();
+          createdAnonymousUser = false;
+        }
+        setError('Class not found or no longer active. Please verify the code with your teacher.');
         return;
       }
+
+      const isTeacherAccount = !!studentUser && (
+        !studentUser.isAnonymous ||
+        getAuthRole() === 'teacher' ||
+        localStorage.getItem('teacherAuthUid') === studentUser.uid ||
+        !!studentUser.displayName
+      );
+      if (isTeacherAccount) {
+        await logout();
+        createdAnonymousUser = false;
+        clearTeacherSession();
+        studentUser = (await loginStudent()).user;
+        createdAnonymousUser = true;
+      }
+
+      if (!studentUser) throw new Error('Authentication failed');
+      clearStudentSession();
 
       await registerStudent({
         uid: studentUser.uid,
         classId: cls.id,
         groupId: '',
-        name: name.trim(),
+        name: studentName,
       });
       const registeredStudent = await getStudentByUid(cls.id, studentUser.uid);
 
-      localStorage.setItem('studentClassId', cls.id);
-      localStorage.setItem('studentName', name.trim());
+      startStudentSession(
+        studentUser.uid,
+        cls.id,
+        studentName,
+        registeredStudent?.groupId || null
+      );
+      createdAnonymousUser = false;
       if (registeredStudent?.groupId) {
         navigate(`/student/workspace/${registeredStudent.groupId}`, { replace: true });
         return;
@@ -123,6 +203,17 @@ export function StudentJoin() {
       setClassNameTitle(cls.title || 'Writing Classroom');
       setStep(2);
     } catch (err: any) {
+      if (createdAnonymousUser) {
+        clearStudentSession();
+        try {
+          await logout();
+        } catch (logoutError) {
+          setError(logoutError instanceof Error
+            ? `Join failed and sign out could not complete: ${logoutError.message}`
+            : 'Join failed and sign out could not complete.');
+          return;
+        }
+      }
       setError(err.message || 'Failed to join class. Please try again.');
     } finally {
       setLoading(false);
@@ -134,8 +225,7 @@ export function StudentJoin() {
     setJoiningGroup(group.id);
     try {
       await joinGroupAtomic(classId, group.id, user.uid, name.trim());
-      localStorage.setItem('studentClassId', classId);
-      localStorage.setItem('studentName', name.trim());
+      setStudentSessionGroup(user.uid, classId, group.id);
       setToast({ message: `Joined ${group.name}! Redirecting to workspace...`, type: 'success' });
       setTimeout(() => {
         navigate(`/student/workspace/${group.id}`);
@@ -147,14 +237,27 @@ export function StudentJoin() {
   };
 
   const handleLeaveClass = () => {
-    localStorage.removeItem('studentClassId');
-    localStorage.removeItem('studentName');
+    clearStudentSession();
     setClassId(null);
     setClassNameTitle('');
     setName('');
     setClassCode('');
     setStep(1);
     setError('');
+  };
+
+  const handleStudentLogout = async () => {
+    try {
+      await endStudentSession(logout);
+      setClassId(null);
+      setClassNameTitle('');
+      setName('');
+      setClassCode('');
+      setStep(1);
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? `Sign out failed: ${err.message}` : 'Sign out failed.');
+    }
   };
 
   if (resumeLoading) {
@@ -216,7 +319,7 @@ export function StudentJoin() {
                 onChange={(e) => setClassCode(e.target.value.toUpperCase())}
                 maxLength={6}
                 required
-                disabled={loading}
+                disabled={loading || authLoading}
                 className="font-mono uppercase tracking-widest text-lg font-bold"
               />
               <p className="mt-1 text-xs text-slate-400">Ask your teacher for the 6-character code.</p>
@@ -228,16 +331,17 @@ export function StudentJoin() {
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
-              disabled={loading}
+              disabled={loading || authLoading}
             />
             <p className="-mt-2 text-xs text-slate-400">
-              If you already have a guest session on this browser, use the same name to continue that account.
+              Enter your name to join this classroom.
             </p>
 
             <Button
               type="submit"
               variant="ws-green"
               loading={loading}
+              disabled={authLoading}
               className="w-full py-3.5 mt-2"
             >
               Continue to Group Selection
@@ -312,6 +416,19 @@ export function StudentJoin() {
               Leave class and enter another code
             </Button>
           </div>
+        )}
+
+        {step === 1 && user?.isAnonymous && getAuthRole() !== 'teacher' &&
+          localStorage.getItem('teacherAuthUid') !== user.uid && !user.displayName && (
+          <Button
+            type="button"
+            variant="secondary"
+            className="w-full"
+            onClick={handleStudentLogout}
+            disabled={loading || authLoading}
+          >
+            Log out
+          </Button>
         )}
 
         {toast && (

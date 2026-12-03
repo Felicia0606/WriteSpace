@@ -4,7 +4,6 @@ import { Button, StatusBadge, Modal, Toast } from '@/components/common';
 import {
   Logo,
   Avatar,
-  EmptyState,
   VoteButton,
   VoteCount,
   WinnerBadge,
@@ -45,6 +44,11 @@ import {
 import { BRANDING } from '@/config/branding';
 import { debounce, calculateWinners, clampVotesPerStudent, sanitizeRichHtml } from '@/utils';
 import {
+  clearStudentSession,
+  getAuthRole,
+  getStudentSession,
+} from '@/utils/studentSession';
+import {
   ArrowLeft,
   CheckCircle2,
   Send,
@@ -69,7 +73,9 @@ export function StudentWorkspace() {
 
   const { document, loading } = useDocument(groupId);
   const { annotations } = useAnnotations(groupId);
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
+  const logoutRef = useRef(logout);
+  const invalidSessionHandling = useRef(false);
 
   // Load class and groups safely to extract group name and writing topic
   const classId = document?.classId ?? null;
@@ -77,12 +83,44 @@ export function StudentWorkspace() {
   const { groups } = useGroups(classId);
   const { student, loading: studentLoading } = useStudent(classId, user?.uid ?? null);
   const currentGroup = groups.find((g) => g.id === groupId);
+  const studentSession = user?.uid ? getStudentSession(user.uid) : null;
 
   useEffect(() => {
-    if (!classId || !groupId || !user?.uid || !student || student.groupId !== groupId) return;
-    localStorage.setItem('studentClassId', classId);
-    localStorage.setItem('studentName', student.name);
-  }, [classId, groupId, student, user?.uid]);
+    logoutRef.current = logout;
+  }, [logout]);
+
+  useEffect(() => {
+    if (loading || studentLoading || invalidSessionHandling.current) return;
+    const validSession = !!(
+      user?.isAnonymous &&
+      getAuthRole() === 'student' &&
+      studentSession &&
+      studentSession.classId === classId &&
+      studentSession.groupId === groupId &&
+      student?.groupId === groupId
+    );
+    if (validSession) return;
+
+    invalidSessionHandling.current = true;
+    const shouldSignOut = getAuthRole() === 'student';
+    clearStudentSession();
+    void (async () => {
+      try {
+        if (shouldSignOut) await logoutRef.current();
+      } catch (error) {
+        console.error('Failed to clear an invalid student authentication session:', error);
+      } finally {
+        navigate('/join', { replace: true });
+      }
+    })();
+  }, [classId, groupId, loading, student, studentLoading, studentSession, user?.isAnonymous, navigate]);
+
+  const handleLeaveClass = () => {
+    if (invalidSessionHandling.current) return;
+    invalidSessionHandling.current = true;
+    clearStudentSession();
+    navigate('/join', { replace: true });
+  };
 
   const [essayTitle, setEssayTitle] = useState('');
   const titleDirty = useRef(false);
@@ -464,45 +502,14 @@ export function StudentWorkspace() {
     }
   };
 
-  if (loading) {
+  if (loading || studentLoading || !studentSession || studentSession.classId !== classId ||
+      studentSession.groupId !== groupId || !student || student.groupId !== groupId) {
     return (
       <div className="min-h-screen bg-[#fbfaf7] flex items-center justify-center">
         <div className="flex flex-col items-center gap-3">
           <div className="h-8 w-8 animate-spin rounded-full border-4 border-green-600 border-t-transparent" />
           <p className="text-sm font-bold text-slate-500">Connecting to student writing workspace...</p>
         </div>
-      </div>
-    );
-  }
-
-  if (!groupId) {
-    return (
-      <div className="min-h-screen bg-[#fbfaf7] p-8 flex items-center justify-center">
-        <EmptyState
-          title="Invalid Group Workspace"
-          description="We couldn't locate this writing group. Please check your class code and join again."
-          action={
-            <Button variant="ws-green" onClick={() => navigate('/join')}>
-              Return to Class Join
-            </Button>
-          }
-        />
-      </div>
-    );
-  }
-
-  if (!studentLoading && student && student.groupId !== groupId) {
-    return (
-      <div className="min-h-screen bg-[#fbfaf7] p-8 flex items-center justify-center">
-        <EmptyState
-          title="This is not your writing group"
-          description="Open the workspace for the group you joined. You cannot enter another group's workspace."
-          action={
-            <Button variant="ws-green" onClick={() => navigate('/join')}>
-              Return to Group Selection
-            </Button>
-          }
-        />
       </div>
     );
   }
@@ -622,11 +629,7 @@ export function StudentWorkspace() {
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => {
-                  localStorage.removeItem('studentClassId');
-                  localStorage.removeItem('studentName');
-                  navigate('/join');
-                }}
+                onClick={handleLeaveClass}
                 title="Leave class and require the class code next time"
                 className="text-xs font-bold py-2 px-2 sm:px-3"
               >
