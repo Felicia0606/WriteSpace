@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
 import { Button, StatusBadge, Modal, Toast } from '@/components/common';
 import { AppHeader, CommentsSidebar } from '@/components/ui';
+import { PeercheckReading, ReviewSelection } from '@/components/ui/PeercheckReading';
 import { CollaborativeEditor } from '@/components/editor/CollaborativeEditor';
 import { AnnotationHighlighter } from '@/components/editor/AnnotationHighlighter';
 import { WordCounter } from '@/components/editor/WordCounter';
@@ -70,6 +71,8 @@ export function ReviewMode() {
   const [filter, setFilter] = useState<'all' | 'unresolved' | 'resolved'>('all');
   const [wsComments, setWsComments] = useState<WritingComment[]>([]);
   const [wsSelectedQuote, setWsSelectedQuote] = useState<string | null>(null);
+  const [wsSelectedAnchor, setWsSelectedAnchor] = useState<ReviewSelection | null>(null);
+  const [focusedComment, setFocusedComment] = useState<{ id: string; request: number } | null>(null);
   const [wsHighlightColor, setWsHighlightColor] = useState<HighlightColor>('orange');
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'warning' | 'info' } | null>(null);
 
@@ -93,7 +96,7 @@ export function ReviewMode() {
   const handleAddWsComment = async (body: string, parentId?: string | null) => {
     const resolvedClassId = classId || document?.classId;
     if (!resolvedClassId || !groupId || !user?.uid) return;
-    await createWritingComment({
+    const commentId = await createWritingComment({
       classId: resolvedClassId,
       groupId,
       authorId: user.uid,
@@ -103,9 +106,15 @@ export function ReviewMode() {
       parentId: parentId ?? null,
       selectedText: parentId ? null : wsSelectedQuote,
       highlightColor: parentId ? null : wsSelectedQuote ? wsHighlightColor : null,
+      anchorStart: !parentId && wsSelectedQuote ? wsSelectedAnchor?.start ?? null : null,
+      anchorEnd: !parentId && wsSelectedQuote ? wsSelectedAnchor?.end ?? null : null,
       documentRevision: document?.version ?? null,
     });
-    if (!parentId) setWsSelectedQuote(null);
+    if (!parentId) {
+      setWsSelectedQuote(null);
+      setWsSelectedAnchor(null);
+      setFocusedComment({ id: commentId, request: Date.now() });
+    }
   };
 
   // Debounced save to Firestore (preserves existing 5000ms debounce)
@@ -218,6 +227,15 @@ export function ReviewMode() {
     if (text.trim()) {
       setShowCommentModal(true);
     }
+  };
+
+  const handleReviewTextSelection = (selection: ReviewSelection) => {
+    if (selection.text.length > 500) {
+      setToast({ message: 'Please select 500 characters or fewer to highlight.', type: 'warning' });
+      return;
+    }
+    setWsSelectedQuote(selection.text);
+    setWsSelectedAnchor(selection);
   };
 
   const handleSubmitAnnotation = async () => {
@@ -428,15 +446,27 @@ export function ReviewMode() {
 
                 {/* Collaborative Editor (ydoc preserved as null, existing implementation) */}
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-2">
-                  <CollaborativeEditor
-                    ydoc={null}
-                    content={document?.htmlContent || document?.textContent || ''}
-                    onChange={handleContentChange}
-                    onHtmlChange={handleHtmlChange}
-                    onSelectText={handleTextSelect}
-                    editable={isEditing}
-                    user={{ name: teacherName, color: '#f97316' }}
-                  />
+                  {isEditing ? (
+                    <CollaborativeEditor
+                      ydoc={null}
+                      content={document?.htmlContent || document?.textContent || ''}
+                      onChange={handleContentChange}
+                      onHtmlChange={handleHtmlChange}
+                      onSelectText={handleTextSelect}
+                      editable
+                      user={{ name: teacherName, color: '#f97316' }}
+                    />
+                  ) : (
+                    <div className="prose max-w-none">
+                      <PeercheckReading
+                        content={document?.textContent || ''}
+                        comments={wsComments}
+                        activeCommentId={focusedComment?.id}
+                        onSelect={handleReviewTextSelection}
+                        onCommentClick={(id) => setFocusedComment({ id, request: Date.now() })}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {/* Annotation Highlighting Overlay below editor */}
@@ -697,13 +727,17 @@ export function ReviewMode() {
               {/* WriteSpace 360px Comments & Replies Sidebar */}
               <CommentsSidebar
                 comments={wsComments}
+                focusedComment={focusedComment}
                 canComment={true}
                 currentUserId={user?.uid}
                 canResolve={true}
                 selectedQuote={wsSelectedQuote}
                 highlightColor={wsHighlightColor}
                 onHighlightColorChange={setWsHighlightColor}
-                onClearSelection={() => setWsSelectedQuote(null)}
+                onClearSelection={() => {
+                  setWsSelectedQuote(null);
+                  setWsSelectedAnchor(null);
+                }}
                 onAddComment={handleAddWsComment}
                 onResolveThread={(commentId) => resolveWritingComment(commentId, user?.uid || '')}
                 onReopenThread={(commentId) => reopenWritingComment(commentId)}
