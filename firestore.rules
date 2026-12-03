@@ -136,7 +136,7 @@ service cloud.firestore {
         resource.data.status == 'WRITING' &&
         resource.data.locked == false &&
         request.resource.data.classId == resource.data.classId &&
-        request.resource.data.maxMembers == resource.data.maxMembers &&
+        request.resource.data.get('maxMembers', 4) == resource.data.get('maxMembers', 4) &&
         request.resource.data.status == 'WRITING' &&
         request.resource.data.locked == false &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([

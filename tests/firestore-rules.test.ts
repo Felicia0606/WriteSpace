@@ -184,6 +184,39 @@ describeRules('Firestore Peer Review Rules', () => {
     ));
   });
 
+  test('student can join a legacy writing group without an explicit capacity field', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, 'classes/class-1/groups/legacy-writing-group'), {
+        classId: 'class-1',
+        name: 'Legacy Group',
+        members: [],
+        status: 'WRITING',
+        locked: false,
+      });
+      await setDoc(doc(db, 'classes/class-1/students/legacy-joiner'), {
+        uid: 'legacy-joiner',
+        classId: 'class-1',
+        groupId: '',
+        name: 'Legacy Joiner',
+      });
+    });
+
+    const db = env.authenticatedContext('legacy-joiner').firestore();
+    await assertSucceeds(runTransaction(db, async (tx) => {
+      tx.update(doc(db, 'classes/class-1/groups/legacy-writing-group'), {
+        members: [{ uid: 'legacy-joiner', name: 'Legacy Joiner', normalizedName: 'legacy joiner', joinedAt: 1 }],
+        memberIds: ['legacy-joiner'],
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(db, 'classes/class-1/students/legacy-joiner'), {
+        groupId: 'legacy-writing-group',
+        joinedAt: serverTimestamp(),
+        lastSeenAt: serverTimestamp(),
+      });
+    }));
+  });
+
   test('students cannot create or change quota counts without a matching vote', async () => {
     await seedVoteStudent('quota-without-vote', 1, 'target-1');
     await seedVoteStudent('quota-create-without-vote');
