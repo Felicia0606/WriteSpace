@@ -4,19 +4,11 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({
-  editorOptions: null as any,
   createWritingComment: vi.fn(),
   subscribeToWritingComments: vi.fn(),
+  commentListener: null as null | ((comments: any[]) => void),
   annotations: [] as never[],
   groups: [] as never[],
-}));
-
-vi.mock('@tiptap/react', () => ({
-  useEditor: (options: any) => {
-    mock.editorOptions = options;
-    return { setEditable: vi.fn() };
-  },
-  EditorContent: () => null,
 }));
 
 vi.mock('@/hooks/useDocument', () => ({
@@ -54,7 +46,12 @@ vi.mock('@/services', () => ({
   createAnnotation: vi.fn(),
   resolveAnnotation: vi.fn(),
   deleteAnnotation: vi.fn(),
-  subscribeToWritingComments: mock.subscribeToWritingComments,
+  subscribeToWritingComments: (groupId: string, callback: (comments: any[]) => void) => {
+    mock.commentListener = callback;
+    mock.subscribeToWritingComments(groupId, callback);
+    callback([]);
+    return () => {};
+  },
   createWritingComment: mock.createWritingComment,
   returnToStudents: vi.fn(),
   updateWritingComment: vi.fn(),
@@ -74,11 +71,12 @@ vi.mock('@/components/common', () => ({
 
 vi.mock('@/components/ui', () => ({
   AppHeader: () => null,
-  CommentsSidebar: ({ selectedQuote, onAddComment }: any) =>
+  CommentsSidebar: ({ selectedQuote, focusedComment, onAddComment }: any) =>
     React.createElement(
       'div',
       null,
       React.createElement('output', { 'data-testid': 'selected-quote' }, selectedQuote || ''),
+      React.createElement('output', { 'data-testid': 'focused-comment' }, focusedComment?.id || ''),
       React.createElement('button', {
         type: 'button',
         onClick: () => onAddComment('Feedback on this passage'),
@@ -93,12 +91,12 @@ import { ReviewMode } from '@/pages/teacher/ReviewMode';
 describe('teacher text comments on submitted work', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mock.editorOptions = null;
+    mock.commentListener = null;
     mock.subscribeToWritingComments.mockReturnValue(() => {});
     mock.createWritingComment.mockResolvedValue('comment-1');
   });
 
-  it('lets a teacher select text in read-only review and attach a comment to that passage', async () => {
+  it('lets a teacher select text, save its anchor, highlight it, and open its comment', async () => {
     render(
       React.createElement(
         MemoryRouter,
@@ -114,15 +112,12 @@ describe('teacher text comments on submitted work', () => {
       )
     );
 
-    expect(mock.editorOptions.editable).toBe(false);
-    act(() => mock.editorOptions.onSelectionUpdate({
-      editor: {
-        state: {
-          selection: { from: 0, to: 8 },
-          doc: { textBetween: () => 'submitted' },
-        },
-      },
-    }));
+    const essay = screen.getByLabelText('Peercheck essay');
+    const range = document.createRange();
+    range.setStart(essay.firstChild!.firstChild!, 2);
+    range.setEnd(essay.firstChild!.firstChild!, 11);
+    window.getSelection()!.addRange(range);
+    fireEvent.mouseUp(essay);
 
     expect(screen.getByTestId('selected-quote')).toHaveTextContent('submitted');
     fireEvent.click(screen.getByRole('button', { name: 'Post comment' }));
@@ -135,7 +130,25 @@ describe('teacher text comments on submitted work', () => {
         authorRole: 'teacher',
         body: 'Feedback on this passage',
         selectedText: 'submitted',
+        anchorStart: 2,
+        anchorEnd: 11,
       }));
     });
+
+    act(() => mock.commentListener?.([{
+      id: 'comment-1',
+      classId: 'class-1',
+      groupId: 'group-1',
+      authorId: 'teacher-1',
+      authorName: 'Teacher One',
+      authorRole: 'teacher',
+      body: 'Feedback on this passage',
+      selectedText: 'submitted',
+      anchorStart: 2,
+      anchorEnd: 11,
+      createdAt: 1,
+    }]));
+    fireEvent.click(screen.getByRole('button', { name: /Show comment by Teacher One/ }));
+    expect(screen.getByTestId('focused-comment')).toHaveTextContent('comment-1');
   });
 });
