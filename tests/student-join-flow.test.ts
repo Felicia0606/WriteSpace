@@ -84,7 +84,7 @@ describe('student class joining and session restoration', () => {
     sessionStorage.clear();
     mock.user = null;
     mock.authUserCount = 0;
-    mock.groups = [{ ...mock.groups[0], classId: 'class-1' }];
+    mock.groups = [{ ...mock.groups[0], classId: 'class-1', status: 'WRITING', locked: false }];
     mock.loginStudent.mockImplementation(async () => {
       mock.authUserCount += 1;
       mock.user = { uid: `student-${mock.authUserCount}`, isAnonymous: true, displayName: null };
@@ -99,11 +99,7 @@ describe('student class joining and session restoration', () => {
       return null;
     });
     mock.getClassById.mockImplementation(async (id: string) => id === 'class-2' ? classTwo : classOne);
-    mock.getStudentByUid.mockResolvedValue({
-      uid: 'student-uid',
-      name: 'Student One',
-      groupId: '',
-    });
+    mock.getStudentByUid.mockResolvedValue(null);
     mock.registerStudent.mockResolvedValue(undefined);
     mock.joinGroupAtomic.mockResolvedValue(undefined);
   });
@@ -181,6 +177,48 @@ describe('student class joining and session restoration', () => {
     expect(mock.getClassByCode).toHaveBeenNthCalledWith(2, 'DEF456');
     expect(mock.loginStudent).toHaveBeenCalledOnce();
     expect(mock.logout).not.toHaveBeenCalled();
+  });
+
+  it('reopens the existing group for the same Firebase student and name after submission', async () => {
+    mock.getStudentByUid.mockResolvedValue({
+      uid: 'student-1',
+      name: 'Student One',
+      groupId: 'group-1',
+    });
+    mock.groups = [{ ...mock.groups[0], status: 'SUBMITTED', locked: true }];
+
+    renderJoin();
+    await submitClassCode('ABC123');
+
+    expect(await screen.findByText('Student workspace')).toBeInTheDocument();
+    expect(JSON.parse(sessionStorage.getItem('writespace.studentSession') || '{}')).toMatchObject({
+      uid: 'student-1',
+      classId: 'class-1',
+      groupId: 'group-1',
+    });
+    expect(mock.registerStudent).toHaveBeenCalledWith({
+      uid: 'student-1',
+      classId: 'class-1',
+      groupId: '',
+      name: 'Student One',
+    });
+    expect(mock.logout).not.toHaveBeenCalled();
+  });
+
+  it('does not let a different name overwrite the current student account', async () => {
+    mock.getStudentByUid.mockResolvedValue({
+      uid: 'student-1',
+      name: 'Saved Student',
+      groupId: 'group-1',
+    });
+
+    renderJoin();
+    await submitClassCode('ABC123');
+
+    expect(await screen.findByText(/registered under a different name/)).toBeInTheDocument();
+    expect(mock.registerStudent).not.toHaveBeenCalled();
+    expect(mock.logout).toHaveBeenCalledOnce();
+    expect(sessionStorage.getItem('writespace.studentSession')).toBeNull();
   });
 
   it('joins a selected group and navigates to its workspace without signing out', async () => {
