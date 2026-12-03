@@ -789,7 +789,7 @@ export function StudentWorkspace() {
                 <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
                   <div className="flex items-center gap-3 border-b border-slate-200 pb-3 text-sm">
                     <span className="w-12 shrink-0 text-slate-500">From</span>
-                    <span className="font-medium text-slate-800">{userName}</span>
+                    <span className="font-medium text-slate-800">{currentGroup?.name || 'Writing Group'}</span>
                   </div>
                   <div className="flex items-center gap-3">
                     <label htmlFor="email-recipient" className="w-12 shrink-0 text-sm font-medium text-slate-500">To</label>
