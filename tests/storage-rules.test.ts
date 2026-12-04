@@ -10,7 +10,7 @@ import {
   RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
 import { doc, setDoc } from 'firebase/firestore';
-import { getBytes, ref, uploadBytes } from 'firebase/storage';
+import { deleteObject, getBytes, ref, uploadBytes } from 'firebase/storage';
 
 const shouldRun = process.env.RUN_RULES_EMULATOR === '1';
 const describeRules = shouldRun ? describe : describe.skip;
@@ -51,41 +51,38 @@ describeRules('Firebase Storage prompt image rules', () => {
     await env.cleanup();
   });
 
-  test('teacher can upload a prompt image and enrolled students can view it', async () => {
+  test('class members can still view an existing prompt image', async () => {
     const path = 'class-prompts/prompt-image-class/assignment';
     const content = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
-    const teacherStorage = env.authenticatedContext('prompt-image-teacher').storage();
-    await assertSucceeds(uploadBytes(ref(teacherStorage, path), content, {
-      contentType: 'image/png',
-    }));
+    await env.withSecurityRulesDisabled(async (context) => {
+      await uploadBytes(ref(context.storage(), path), content, { contentType: 'image/png' });
+    });
 
+    const teacherStorage = env.authenticatedContext('prompt-image-teacher').storage();
     const studentStorage = env.authenticatedContext('prompt-image-student').storage();
     await expect(assertSucceeds(getBytes(ref(studentStorage, path)))).resolves.toEqual(content.buffer);
 
     const unrelatedStorage = env.authenticatedContext('unrelated-student').storage();
     await assertFails(getBytes(ref(unrelatedStorage, path)));
+    await expect(assertSucceeds(getBytes(ref(teacherStorage, path)))).resolves.toEqual(content.buffer);
   });
 
-  test('students and other teachers cannot upload prompt images', async () => {
+  test('no client can upload, replace, or delete prompt images', async () => {
     const path = 'class-prompts/prompt-image-class/assignment';
     const content = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const teacherStorage = env.authenticatedContext('prompt-image-teacher').storage();
     const studentStorage = env.authenticatedContext('prompt-image-student').storage();
     const otherTeacherStorage = env.authenticatedContext('another-teacher').storage();
 
+    await assertFails(uploadBytes(ref(teacherStorage, path), content, {
+      contentType: 'image/png',
+    }));
     await assertFails(uploadBytes(ref(studentStorage, path), content, {
       contentType: 'image/png',
     }));
     await assertFails(uploadBytes(ref(otherTeacherStorage, path), content, {
       contentType: 'image/png',
     }));
-  });
-
-  test('teacher cannot upload unsupported content types', async () => {
-    const teacherStorage = env.authenticatedContext('prompt-image-teacher').storage();
-    await assertFails(uploadBytes(
-      ref(teacherStorage, 'class-prompts/prompt-image-class/assignment'),
-      new Uint8Array([1, 2, 3]),
-      { contentType: 'text/plain' }
-    ));
+    await assertFails(deleteObject(ref(teacherStorage, path)));
   });
 });
