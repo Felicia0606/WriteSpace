@@ -20,7 +20,6 @@ import {
   resetClassTimer,
   finalizeExpiredTimerIdempotent,
   setPeercheckEnabled,
-  uploadClassPromptImage,
 } from '@/services';
 import { Vote } from '@/types';
 import { BRANDING } from '@/config/branding';
@@ -45,7 +44,6 @@ import {
   RotateCcw,
   Clock3,
   Heart,
-  ImagePlus,
 } from 'lucide-react';
 
 interface GroupFormProps {
@@ -176,7 +174,6 @@ export function ClassDetail() {
   const [copiedCode, setCopiedCode] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [peercheckSaving, setPeercheckSaving] = useState(false);
-  const [promptImageSaving, setPromptImageSaving] = useState(false);
   const allSubmitted = groups.length > 0 && groups.every((g) => ['SUBMITTED', 'REVIEWING', 'REVIEWED'].includes(g.status));
 
   // Fetch actual student count & subscribe to votes
@@ -284,25 +281,6 @@ export function ClassDetail() {
     } catch (error) {
       setToast({ message: error instanceof Error ? error.message : 'Could not update Peercheck.', type: 'error' });
     } finally { setPeercheckSaving(false); }
-  };
-
-  const handlePromptImageUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!classId || !file) return;
-    setPromptImageSaving(true);
-    try {
-      const promptImagePath = await uploadClassPromptImage(classId, file);
-      await updateClass(classId, { promptImagePath });
-      setToast({ message: 'Assignment image uploaded.', type: 'success' });
-    } catch (error) {
-      setToast({
-        message: error instanceof Error ? error.message : 'Could not upload the assignment image.',
-        type: 'error',
-      });
-    } finally {
-      setPromptImageSaving(false);
-      event.target.value = '';
-    }
   };
 
   const handleCapacityChange = async (groupId: string, next: number) => {
@@ -444,22 +422,9 @@ export function ClassDetail() {
                 ) : (
                   <p className="text-sm text-slate-400 italic">No specific prompt set for this class.</p>
                 )}
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-bold text-slate-600">
-                    Writing format: {cls?.writingFormat === 'EMAIL' ? 'Email' : 'Essay'}
-                  </span>
-                  <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border border-orange-200 bg-orange-50 px-3 py-2 text-xs font-bold text-orange-800 transition hover:bg-orange-100 ${promptImageSaving ? 'pointer-events-none opacity-60' : ''}`}>
-                    <ImagePlus className="h-4 w-4" />
-                    <span>{promptImageSaving ? 'Uploading image...' : cls?.promptImagePath ? 'Replace prompt image' : 'Upload prompt image'}</span>
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      className="sr-only"
-                      disabled={promptImageSaving}
-                      onChange={handlePromptImageUpload}
-                    />
-                  </label>
-                </div>
+                <span className="inline-flex w-fit rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-bold text-slate-600">
+                  Writing format: {cls?.writingFormat === 'EMAIL' ? 'Email' : 'Essay'}
+                </span>
                 {cls?.promptImagePath && classId && (
                   <div className="max-w-3xl">
                     <ClassPromptImage

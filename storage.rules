@@ -13,10 +13,7 @@ service firebase.storage {
 
     match /class-prompts/{classId}/assignment {
       allow read: if isClassTeacher(classId) || isClassStudent(classId);
-      allow create, update: if isClassTeacher(classId) &&
-        request.resource.size <= 5 * 1024 * 1024 &&
-        request.resource.contentType.matches('image/(jpeg|png|webp)');
-      allow delete: if isClassTeacher(classId);
+      allow create, update, delete: if false;
     }
   }
 }
