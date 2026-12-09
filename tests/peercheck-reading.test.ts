@@ -11,6 +11,18 @@ const comment = (overrides: Partial<WritingComment> = {}): WritingComment => ({
 });
 afterEach(() => { cleanup(); window.getSelection()?.removeAllRanges(); });
 describe('Peercheck text and comment navigation', () => {
+  it('renders rich HTML with separate paragraphs in Peercheck', () => {
+    const { container } = render(h(PeercheckReading, {
+      content: 'First paragraph\nSecond paragraph',
+      richHtml: '<p>First paragraph</p><p>Second paragraph</p>',
+      comments: [],
+      onSelect: vi.fn(),
+      onCommentClick: vi.fn(),
+    }));
+    expect(container.querySelectorAll('p')).toHaveLength(2);
+    expect(container.textContent).toContain('First paragraph');
+    expect(container.textContent).toContain('Second paragraph');
+  });
   it('highlights the selected occurrence and opens its comment', () => {
     const open = vi.fn();
     const { container } = render(h(PeercheckReading, { content: 'word word', comments: [comment()], onSelect: vi.fn(), onCommentClick: open }));

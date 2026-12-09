@@ -114,8 +114,10 @@ describe('teacher text comments on submitted work', () => {
 
     const essay = screen.getByLabelText('Peercheck essay');
     const range = document.createRange();
-    range.setStart(essay.firstChild!.firstChild!, 2);
-    range.setEnd(essay.firstChild!.firstChild!, 11);
+    const paragraphText = essay.querySelector('p')?.firstChild;
+    expect(paragraphText).toBeTruthy();
+    range.setStart(paragraphText!, 2);
+    range.setEnd(paragraphText!, 11);
     window.getSelection()!.addRange(range);
     fireEvent.mouseUp(essay);
 

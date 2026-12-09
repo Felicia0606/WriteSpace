@@ -984,7 +984,8 @@ export function StudentWorkspace() {
           >
             {reviewDoc?.title && <h2 className="text-2xl font-bold mb-5">{reviewDoc.title}</h2>}
             {reviewDoc?.textContent ? (
-              <PeercheckReading content={reviewDoc.textContent} comments={reviewComments}
+              <PeercheckReading content={reviewDoc.textContent} richHtml={reviewDoc.htmlContent}
+                comments={reviewComments}
                 activeCommentId={focusedComment?.id} onSelect={handleReviewTextSelection}
                 onCommentClick={(id) => setFocusedComment({ id, request: Date.now() })} />
             ) : (
