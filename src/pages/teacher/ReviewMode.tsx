@@ -466,6 +466,7 @@ export function ReviewMode() {
                     <div className="prose max-w-none">
                       <PeercheckReading
                         content={document?.textContent || ''}
+                        richHtml={document?.htmlContent}
                         comments={wsComments}
                         activeCommentId={focusedComment?.id}
                         onSelect={handleReviewTextSelection}
